@@ -2238,12 +2238,16 @@ fun SIMP' _ _ (ctxt, []) = (ctxt, [])
       val reporter = get_reporter ()
       val msg = "Cannot further simplify the goal. You should either apply other operation or \
                 \supply more simplification rules."
+      (*each try under a table of the concept cache of its own, put into the context the
+        tactic is made of; the state keeps its own context, without the table*)
+      fun attempt tac =
+        Phi_Sledgehammer_Solver.with_concept_cache
+          (fn ctxt' => raw_apply msg reporter (CONTEXT_TACTIC (CHANGED (tac ctxt'))) (SOME time))
+          ctxt s
    in
-   (( raw_apply msg reporter
-                (CONTEXT_TACTIC (CHANGED (Clasimp.auto_tac ctxt))) (SOME time) s
-      handle Timeout.TIMEOUT _ => 
-      raw_apply msg reporter
-                (CONTEXT_TACTIC (CHANGED (Clasimp.clarsimp_tac (Smart_Split.add_smart_split ctxt) 1))) (SOME time) s)
+   (( attempt Clasimp.auto_tac
+      handle Timeout.TIMEOUT _ =>
+      attempt (fn ctxt' => Clasimp.clarsimp_tac (Smart_Split.add_smart_split ctxt') 1))
       handle OPR_FAIL E =>
                 (case s of (_, HHF (st, _) :: _) =>
                                 if (*need_intro st orelse*) NEED_STANDARD SK0
@@ -2318,7 +2322,10 @@ fun SIMPLIFY_GOAL_AND_PREMISES'
 
     (* 5. Apply simplification using conversion *)
     fun do_clarsimp () =
-      (CHANGED_PROP (Clasimp.clarsimp_tac (Smart_Split.add_smart_split simp_ctxt) 1) st_protected |> Seq.hd
+      (Phi_Sledgehammer_Solver.with_concept_cache
+         (fn ctxt' =>
+           Seq.hd o CHANGED_PROP (Clasimp.clarsimp_tac (Smart_Split.add_smart_split ctxt') 1))
+         simp_ctxt st_protected
        handle Option.Option =>
          raise OPR_FAIL (PROOF_FAIL,
            "The simplification made no progress."))
@@ -2708,7 +2715,9 @@ fun CASES' induct ADDITIONAL_NOTES safe_names smart_rename no_simp apply_rule fi
                    val simp_thms = maps snd thms
                 in if null simp_thms
                  then goalx
-                 else Conv.gconv_rule (Simplifier.full_rewrite (ctxt |> Simplifier.add_simps simp_thms)) 1 goalx
+                 else Conv.gconv_rule
+                        (Phi_Sledgehammer_Solver.with_concept_cache Simplifier.full_rewrite
+                           (ctxt |> Simplifier.add_simps simp_thms)) 1 goalx
                end
               else goalx
             val items' = ( map (apfst Binding.name_of) fixes,
@@ -4212,7 +4221,8 @@ val CHAINING_CMD =
 
 fun simp_conv ctxt ct =
   let val secs = Config.get ctxt Pre_Simproc.simplify_timeout_seconds
-  in Timeout.apply (Time.fromSeconds secs) (Simplifier.full_rewrite ctxt) ct
+  in Timeout.apply (Time.fromSeconds secs)
+       (Phi_Sledgehammer_Solver.with_concept_cache Simplifier.full_rewrite ctxt) ct
      handle Timeout.TIMEOUT _ => Conv.all_conv ct
           | ERROR _ => Conv.all_conv ct
   end

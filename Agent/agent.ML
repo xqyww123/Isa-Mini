@@ -1178,12 +1178,12 @@ fun pre_resolve_fact _ (FactByName fref) ctxt = (fref, ctxt)
              config), but keeping the rendered proof text fast_mepo_tac keeps
              internal — the recorder has to report that text (fast_mepo_tac in
              agent context, enable_proof_store = false, would drop it). *)
-          fun search report =
+          fun search cached report =
             let val max_facts = Config.get inner Phi_Sledgehammer_Solver.fast_mepo_max_facts
                 val lazy_facts = Phi_Sledgehammer_Solver.facts_as_mepo_lazy_facts true inner
                 val (st', prf_str, time) =
                       Phi_Sledgehammer_Solver.run_mepo_and_render (Time.fromSeconds 10)
-                        max_facts lazy_facts [] [] inner 1 goal
+                        max_facts lazy_facts [] [] cached 1 goal
                 val _ = if report
                         then Minilang.get_reporter ()
                                (Minilang.Internal (FACT_PRF (assigned_name, prf_str,
@@ -1198,19 +1198,23 @@ fun pre_resolve_fact _ (FactByName fref) ctxt = (fref, ctxt)
              matching the REPLAY-no-record graceful-degradation ruling; in
              LIVE the fallback also re-reports a fresh FACT_PRF, refreshing
              the stale record (HAMMER's live fallback, likewise). *)
-          fun replay_recorded (prf, times) =
+          fun replay_recorded cached (prf, times) =
             let val kws = Keyword.no_major_keywords
                             (Thy_Header.get_keywords (Proof_Context.theory_of inner))
              in snd (Phi_Sledgehammer_Solver.replay_mepo_proof kws (embedded_replay_limits times)
-                                                                1 prf (inner, goal))
+                                                                1 prf (cached, goal))
             end
-          val proved =
+          (* `cached`: `inner` with a table of the concept cache of its own, for the
+             replay and the search together *)
+          fun prove cached () =
             (case (recorded, exec_mode) of
                 (SOME record, _) =>
-                  (\<^try>\<open>replay_recorded record
-                    catch _ => (fn () => search (exec_mode = LIVE)) ()\<close>)
-              | (NONE, LIVE) => search true
-              | (NONE, REPLAY) => search false)
+                  (\<^try>\<open>replay_recorded cached record
+                    catch _ => (fn () => search cached (exec_mode = LIVE)) ()\<close>)
+              | (NONE, LIVE) => search cached true
+              | (NONE, REPLAY) => search cached false)
+          val proved =
+            Phi_Sledgehammer_Solver.with_concept_cache prove inner ()
             handle ERROR _ => raise FACT_IN_TIME_FAIL prop
           val thm0 = Goal.finish inner proved
           val thm = singleton (Variable.export inner ctxt) thm0
