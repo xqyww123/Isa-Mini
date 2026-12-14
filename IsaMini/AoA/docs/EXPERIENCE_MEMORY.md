@@ -68,7 +68,8 @@ only they need theory resolution. And ML has no native xxhash128 (the existing
 - Input `(context, goal_patterns : string list)`.
 - `parse_patterns` each pattern (pattern mode → schematic Vars; free vars
   generalized).
-- Union the constituent theories of the patterns' constants+type constructors
+- Union the constituent theories of the patterns' constants, type constructors
+  and sort classes
   via the now-exposed `Universal_Key.compute_constituents` (per term), dedup by
   theory long name (`Symtab`).
 - **Reduce to the maximal antichain** under the import order (`Theory.subthy`,
