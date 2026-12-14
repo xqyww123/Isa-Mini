@@ -261,7 +261,9 @@ requirements:
     # The three sessions ROOT names.  Performant_Isabelle_ML is deliberately NOT listed:
     # this ROOT does not name it, it arrives through auto-sledgehammer and isabelle-rpc,
     # and declaring transitive session deps is how a version bound ends up in two places.
-    - auto-sledgehammer >=0.3.0,<0.4.0        # ROOT:2  Minilang = Auto_Sledgehammer
+    # ROOT:2  Minilang = Auto_Sledgehammer.  >=0.3.2: Agent/agent.ML calls
+    # Phi_Sledgehammer_Solver.with_concept_cache, which first ships in 0.3.2.
+    - auto-sledgehammer >=0.3.2,<0.4.0
     # ROOT:9  Minilang_AoA sessions; also a pyproject dependency.  >=0.5.1:
     # IsaMini/AoA/model.py imports IsaTerm from Isabelle_RPC_Host, which first ships
     # in 0.5.1 (0.5.0 has the RPC_Term_Codec that Agent/agent_packer.ML instantiates,
