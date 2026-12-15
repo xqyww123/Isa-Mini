@@ -2289,8 +2289,10 @@ async def _write_memory_tool_logic(session: Session, args: dict) -> tuple[str, b
         case Empty_Field(field):
             return (_INVALID_WRITE_MEMORY_FIELD[field], True)
         case Unreadable_Patterns(messages):
-            # The ML side self-describes (per-pattern "Could not parse pattern ...").
-            return ("\n\n".join(messages), True)
+            # The ML side self-describes (per-pattern "Could not parse pattern ..."),
+            # in ASCII symbols, which IsabelleError rendered before the callback
+            # answered them as data.
+            return ("\n\n".join(pretty_unicode(m) for m in messages), True)
         case Embedding_Failed():
             return ("**The memory was NOT written.** The embedding service failed; "
                     "try again later.", False)
