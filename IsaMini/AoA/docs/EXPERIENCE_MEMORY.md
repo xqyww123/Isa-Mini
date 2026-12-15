@@ -76,12 +76,14 @@ only they need theory resolution. And ML has no native xxhash128 (the existing
   resolving each long name via `try Thy_Info.get_theory`; unresolvable → keep):
   drop an ancestor theory when a descendant that imports it is also present.
   Sound because the loaded set is import-closed: `minimal ⊆ loaded ⇔ full ⊆ loaded`.
-- Returns just `constituents : [(thy_long_name, 16B hash)]`
-  (ret_schema `packList (packPair (packString, packBytes))`). **No hashing, no
-  XOR, no key in ML.**
+- Returns `(constituents : [(thy_long_name, 16B hash)], messages : string list)`
+  (ret_schema `packPair (packList (packPair (packString, packBytes)), packList
+  packString)`): a pattern it cannot read is answered by its message, and with
+  any message the constituents are `[]`. **No hashing, no XOR, no key in ML.**
 
-**Python `write_memory`** assembles the whole key (it holds all the strings and
-has native xxhash + `xor_theory_prefix`):
+**Python** (`experience_store.experience_key`, called by `write_experience`)
+assembles the whole key (it holds all the strings and has native xxhash +
+`xor_theory_prefix`):
 - `prefix = xor_theory_prefix([h for _,h in constituents])` (already mirrors
   `compute_constituents`' XOR/WIP convention — kept in sync).
 - `hash15 = xxhash128(normalize(name ‖ goal_patterns ‖ goal_description ‖ experience))[:15]`.
@@ -302,36 +304,42 @@ is not used for experiences.
 Save an experience or a proof strategy so future proofs can reuse it. Note: what you save must generalize to a specific class of problems — not a single one-off goal.
 ```
 
-### 9.3 Tool logic (`mcp_http_server.py`) — overwrite via Runtime map (REVISED)
+### 9.3 Tool logic (`mcp_http_server.py`) — through `write_experience`
 `TOOL_WRITE_MEMORY = "write_memory"`, registered in `_TOOL_SCHEMAS` (mutation
 annotation) and in `ALL_PROOF_TOOLS` (so interaction forks are blocked by
 `_check_tool_permission`; planner + workers can call it — Q3).
+
+`_write_memory_tool_logic` checks its arguments' types, converts the patterns to
+ASCII, and calls the engine's one entry point for writing an experience,
+`Semantic_Embedding`'s `experience_store.write_experience`, with the category
+`proof` (`ai-artifacts/FORMALIZATION_EXPERIENCE_PLAN.md` §4 in Semantic_Embedding).
+It words each outcome with its approved text.
 
 **Key is content-addressed (§1.3 unchanged):**
 `key = xor_prefix(constituents) ‖ tag8 ‖ xxhash128(normalize(name ‖ goal_patterns
 ‖ goal_description ‖ experience))[:15]`.
 
-**Overwrite is via a Runtime-level map, NOT a DB scan (user-approved):** the AoA
-Runtime holds `created_memories: dict[name → uk]`, shared across the whole AoA
-invocation (planner + all workers). Flow:
-1. Normalize args; `constituents = await conn.callback("Experience.constituents",
-   (ctxt, goal_patterns))`.
-2. `prefix = xor_theory_prefix([h for _,h in constituents])`;
-   `hash15 = xxhash128(normalize(name‖patterns‖desc‖experience))[:15]`;
-   `key = prefix ‖ bytes([EntityKind.EXPERIENCE]) ‖ hash15`.
-3. **If `name` in `created_memories`** (created earlier THIS run) → update: delete
-   the recorded old uk from `semantics.lmdb` + vector store + every inverted-index
-   bucket (skip if old uk == new key).
-4. Write `Record(EXPERIENCE, name, expr=None, interpretation=desc, goal_patterns=patterns,
-   theory_constituents=constituents, experience=payload)`; add uk to the inverted
-   index; embed the document text (§8.1); set `created_memories[name] = key`.
-5. **If `name` NOT in the map** → fresh create (never scans the DB, never touches a
-   pre-existing / prior-session memory). A cross-session same-name write with
-   different content coexists; identical content is absorbed idempotently by the
-   content-addressed key (same uk).
+**State, NOT a DB scan:** the AoA Runtime holds `created_memories: dict[name → uk]`,
+shared across the whole AoA invocation (planner + all workers); each Session holds
+`pending_refusal`, its last refusal as a possible duplicate until the next store.
+The rule, for a write of name `n`, whose targets are the keys `created_memories`
+has for `n` and those the pending refusal showed under `n`, as far as they are
+still stored:
+1. `n` has a target → store the new record, delete every target other than the
+   new key: "Updated".
+2. `n` is the name the pending refusal refused → the agent confirms it is new:
+   store it unchecked, "Saved".
+3. Otherwise the duplicate check: the five nearest experiences of the category
+   `proof`, other than the new key, above cosine 0.7. An overlap refuses the write (the T3 text, its first line's
+   number computed) and becomes the pending refusal; none → "Saved".
 
-"Reuse the same name to update it" therefore holds WITHIN an AoA run; pre-existing
-memories from other runs are immutable to this run.
+Storing clears the pending refusal. A name another run created, or one this run
+created that another run has replaced since, is checked, never silently replaced.
+A pattern the callback cannot read refuses the write with Isabelle's message; the
+embedding service failing after its retries in the duplicate check refuses it
+with "**The memory was NOT written.** The embedding service failed; try again
+later."; failing in the store's own embed is absorbed (the record and the index
+are written; the next search embeds it).
 
 ### 9.4 Access (Q3)
 Planner + workers (like other mutation tools); not interaction forks.

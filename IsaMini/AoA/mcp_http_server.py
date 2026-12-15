@@ -75,7 +75,6 @@ from .model import (
     print_indent, print_goal, MyIO,
 )
 import yaml as _yaml
-from dataclasses import dataclass, field
 from .retrieval import (
     BATCHED_SEMANTIC_SEARCH,
     _query_tool_logic,
@@ -2195,59 +2194,19 @@ def _tool_schemas_for(session: Session) -> dict[str, dict[str, Any]]:
             for name, t in base.items()}
 
 
-# --- write_memory corpus-dedup (adjacency mechanism) ------------------------
-# Cosine threshold above which an existing experience is treated as a possible
-# duplicate of a new one. Named constant (validate the embedding model's
-# `normalize` so this sits on a [0,1] cosine — see EXPERIENCE_MEMORY docs).
-_EXPERIENCE_DUP_THRESHOLD = 0.7
-# How many nearest neighbours to fetch for the dedup check.
-_EXPERIENCE_DUP_K = 5
-
-# Tools that may be interleaved between a dedup rejection and the agent's
-# confirming re-call without breaking "adjacency": read-only / interaction tools.
-# MODULE-PRIVATE — this classification is the dedup mechanism's, and must NOT be
-# pushed down into the generic Session.tool_call_log (modularity red line).
-_ADJACENCY_SAFE: frozenset = frozenset(
-    {TOOL_SEARCH, TOOL_READ, TOOL_RECALL_REMOVED}) | ANSWER_TOOLS
-
-
-@dataclass
-class DedupBlock:
-    """A pending write_memory dedup rejection. `log_len` = the tool_call_log index
-    just AFTER the rejecting write_memory call (len at rejection + 1, since that
-    call's own entry is appended only on dispatch exit); the adjacency window is
-    tool_call_log[log_len:]. `shown` = the matches displayed to the agent
-    (name -> set of universal keys), authorizing an adjacent overwrite of those
-    names."""
-    log_len: int
-    shown: 'dict[str, set[bytes]]' = field(default_factory=dict)
-
-
-async def _experience_dup_search(store, doc_text: str, k: int) -> 'list[tuple[bytes, float]]':
-    """Corpus-wide near-duplicate search over ALL experience keys (NOT the
-    availability-scoped `_experience_hits`), so cross-theory duplicates are found.
-    Returns raw (key, cosine) from `topk` — deliberately bypassing lookup()'s
-    stage-1 boost and reranker."""
-    from Isabelle_Semantic_Embedding.experience_index import Experience_Index
-    from Isabelle_Semantic_Embedding import embedding_config as _ecfg
-    keys = list(Experience_Index.all_keys())
-    if not keys:
-        return []
-    qvec = (await store.emb_provider.embed(
-        [doc_text], role="query",
-        task_override=_ecfg.experience_task_description())).vectors[0]
-    return await store.topk(qvec, keys, k)
-
+# --- write_memory -------------------------------------------------------------
 
 def _render_dup_rejection(session: Session, name: str,
                           matches: 'list[tuple[bytes, Any]]') -> str:
     """[T3] The dedup rejection message: the overlapping experiences plus the
     three next-step options. Agent-facing wording is fixed (approved)."""
+    from Isabelle_Semantic_Embedding.experience_store import DUPLICATE_THRESHOLD
     wm = session.tool_name(TOOL_WRITE_MEMORY)
     n = len(matches)
     lines = [
-        f"**The memory was NOT written.** {n} existing experience(s) may overlap "
-        f"with yours (semantic relevance > {_EXPERIENCE_DUP_THRESHOLD:g}):",
+        f"**The memory was NOT written.** {n} existing "
+        f"{'experience' if n == 1 else 'experiences'} may overlap "
+        f"with yours (semantic relevance > {DUPLICATE_THRESHOLD:g}):",
         "",
     ]
     for _uk, rec in matches:
@@ -2272,25 +2231,26 @@ def _render_dup_rejection(session: Session, name: str,
     return "\n".join(lines)
 
 
+_INVALID_WRITE_MEMORY_FIELD = {
+    "name": "`name` must be a non-empty string.",
+    "patterns": "`goal_patterns` must be a non-empty list of Isabelle term pattern strings.",
+    "when_to_use": "`goal_description` must be a non-empty string.",
+    "experience": "`experience` must be a non-empty string.",
+}
+
+
 async def _write_memory_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
     """`write_memory`: save/refresh a reusable proof experience (a strategy for a
-    general class of goals; see docs/EXPERIENCE_MEMORY.md).
-
-    Identity is the `name`. Re-writing the same name THIS AoA run overwrites the
-    prior record: its old universal key is deleted from the semantic DB, the vector
-    store, and the inverted index before the new record is written. A name not in
-    ``runtime.created_memories`` is a fresh create that never scans for, nor touches,
-    a pre-existing memory from a prior run. The universal key is content-addressed
-    (theory-constituent prefix + xxhash of name/patterns/description/experience), so
-    an identical re-write is absorbed idempotently -- PROVIDED both writes computed
-    the key the same way. The prefix depends on how Universal_Key resolves the
-    patterns' constituent theories, so across a change to that computation (e.g. the
-    2026-08 short-name fix) a byte-identical re-write lands on a different key, and
-    only the cosine dedup below stands between that and a duplicated record."""
-    import xxhash
-    from Isabelle_RPC_Host.universal_key import xor_theory_prefix, EntityKind
-    from Isabelle_Semantic_Embedding.semantics import Semantic_DB, SemanticRecord
-    from Isabelle_Semantic_Embedding.document_text import document_text_of
+    general class of goals; see docs/EXPERIENCE_MEMORY.md), through the engine's
+    one entry point ``experience_store.write_experience`` with the category
+    ``proof``.  Its state: the experiences this run created
+    (``runtime.created_memories``, name -> key, shared by the main agent and its
+    workers) and this session's pending refusal as a possible duplicate
+    (``session.pending_refusal``).  A write under a name of either is an update;
+    a write under the refused name confirms that the experience is new."""
+    from Isabelle_Semantic_Embedding.experience_store import (
+        write_experience, Saved, Updated, Possible_Duplicate, Empty_Field,
+        Unreadable_Patterns, Embedding_Failed)
 
     _tn = session.tool_name(TOOL_WRITE_MEMORY)
     session.log_tool_call(_tn, args)
@@ -2299,146 +2259,42 @@ async def _write_memory_tool_logic(session: Session, args: dict) -> tuple[str, b
     patterns = args.get("goal_patterns")
     desc = args.get("goal_description")
     experience = args.get("experience")
-    if not isinstance(name, str) or not name.strip():
-        return ("`name` must be a non-empty string.", True)
-    if (not isinstance(patterns, list) or not patterns
-            or not all(isinstance(p, str) and p.strip() for p in patterns)):
-        return ("`goal_patterns` must be a non-empty list of Isabelle term pattern strings.", True)
-    if not isinstance(desc, str) or not desc.strip():
-        return ("`goal_description` must be a non-empty string.", True)
-    if not isinstance(experience, str) or not experience.strip():
-        return ("`experience` must be a non-empty string.", True)
+    if not isinstance(name, str):
+        return (_INVALID_WRITE_MEMORY_FIELD["name"], True)
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        return (_INVALID_WRITE_MEMORY_FIELD["patterns"], True)
+    if not isinstance(desc, str):
+        return (_INVALID_WRITE_MEMORY_FIELD["when_to_use"], True)
+    if not isinstance(experience, str):
+        return (_INVALID_WRITE_MEMORY_FIELD["experience"], True)
 
     # goal_patterns arrive as agent Unicode; model them as IsaTerm so the
     # Unicode<->ASCII boundary is explicit and cannot be skipped. `.ascii` (e.g.
-    # `\<notin>`) is the canonical form fed to Isabelle — the ML constituents
-    # callback AND the stored rec.goal_patterns, from which the embedding document text
-    # is reconstructed: document_text_of applies pretty_unicode to goal_patterns, so the
-    # embedded "semantic form" is derived reproducibly from the record itself (not from
-    # a separate transient unicode list). Passing raw Unicode to Isabelle's inner lexer
-    # silently fails to parse (∉ ℚ ¬ ...), dropping the pattern and orphaning the memory
-    # from the constituent index.
-    pats = [IsaTerm.from_agent(p) for p in patterns]
-    pats_ascii = [p.ascii for p in pats]
+    # `\<notin>`) is the canonical form fed to Isabelle and stored in the record,
+    # from which the embedding document text is reconstructed. Passing raw Unicode
+    # to Isabelle's inner lexer silently fails to parse (∉ ℚ ¬ ...).
+    pats_ascii = [IsaTerm.from_agent(p).ascii for p in patterns]
 
     ml_state = session.retrieval_state()
-    conn = ml_state.connection
-
-    # 1. minimal-antichain constituent theories of the patterns (ML side).
-    try:
-        consts_raw = await conn.callback(
-            "Experience.constituents", (ml_state.name, pats_ascii))
-    except IsabelleError as e:
-        # The ML side self-describes (per-pattern "Could not parse pattern ..."),
-        # so return it verbatim rather than wrapping in a generic prefix.
-        return (e.errors[0] if e.errors else str(e), True)
-    constituents = [((n if isinstance(n, str) else n.decode("utf-8")), bytes(h))
-                    for n, h in consts_raw]
-    # An empty `constituents` list is INTENTIONAL: a valid pattern that resolves to
-    # no library theory (e.g. `?P`) becomes a GLOBAL experience — Experience_Index
-    # registers it under the _GLOBAL bucket (always a retrieval/dedup candidate),
-    # and xor_theory_prefix([]) gives the all-zero key prefix. (Genuinely malformed
-    # patterns are rejected upstream by the Experience.constituents callback, which
-    # errors on any pattern unparseable even after fallbacks -> `except IsabelleError`.)
-
-    # 2. assemble the content-addressed universal key.
-    prefix = xor_theory_prefix([h for _, h in constituents])
-    def _norm(s: str) -> str:
-        return " ".join(s.split())
-    payload = "\x00".join([_norm(name), *(_norm(p) for p in pats_ascii),
-                           _norm(desc), _norm(experience)]).encode("utf-8")
-    hash15 = xxhash.xxh128(payload).digest()[:15]
-    key = prefix + bytes([int(EntityKind.EXPERIENCE)]) + hash15
-
-    # Build the record ONCE, up front. put_experience embeds document_text_of(rec) and
-    # the dedup search below queries document_text_of(rec) too, so write, dedup, and
-    # any later re-embed all derive their text from this single record -- byte-identical
-    # by construction.
-    # expr stays None: goal_patterns is a real list field, not JSON packed into expr.
-    rec = SemanticRecord(EntityKind.EXPERIENCE, name, None, desc,
-                         None, constituents, experience, pats_ascii)
-
-    # 3. adjacency handshake. "adjacent" = a dedup rejection is pending and
-    # only read-only / interaction tools have been called since it was raised.
-    created = session.runtime.created_memories
-    store = await conn.semantic_vector_store()
-    block = session.dedup_block
-    adjacent = (block is not None and
-                all(t in _ADJACENCY_SAFE
-                    for t in session.tool_call_log[block.log_len:]))
-
-    # Deletion of an experience (record + vectors in ALL model stores + availability
-    # index) is the single transaction store.delete_experience(uk); see
-    # experience_store.delete_experience for the ordering contract and for why
-    # it invalidates the key in EVERY model's vector_*.lmdb, not just the active
-    # one -- a content-addressed overwrite must leave no orphan vectors.
-
-    async def _persist(verb: str) -> tuple[str, bool]:
-        # put_experience embeds FIRST -- the only fallible/remote step -- then writes
-        # the record and the availability index. If the embed raises, nothing below
-        # runs (and, on the overwrite path, the prior memory has not been deleted yet):
-        # a record/index entry never exists without a vector (an invisible orphan;
-        # retrieval + dedup both need the vector). Text is document_text_of(rec).
-        await store.put_experience(key, rec)
-        created[name] = key
-        session.written_names.append(name)
-        session.dedup_block = None
-        return (f"{verb} experience `{name}`.", False)
-
-    # Case 1: overwrite an *authorized* same-name memory — this run's own creation
-    # (any time), or one shown to the agent during an adjacent dedup rejection.
-    # A same-name entry that was NEVER shown is never silently removed.
-    targets: set[bytes] = set()
-    if name in created:
-        targets.add(created[name])
-    if adjacent and block is not None:
-        targets |= block.shown.get(name, set())
-    if targets:
-        # Persist the new record durably FIRST, then delete the old one(s): a
-        # transient embed failure in _persist must not have already destroyed the
-        # prior good memory. delete_experience of the same `key` is guarded by
-        # the `if uk != key` check below.
-        result = await _persist("Updated")
-        for uk in targets:
-            if uk != key:            # never delete the very key we just wrote
-                store.delete_experience(uk)
-        return result
-
-    # Case 2: an adjacent re-call is the agent confirming "not a duplicate" —
-    # accept it, even if the content changed since the rejection. One block
-    # authorizes exactly one write.
-    if adjacent:
-        return await _persist("Saved")
-
-    # 4. fresh corpus-wide dedup search (non-adjacent). NOT availability-scoped:
-    # Experience_Index.all_keys() so cross-theory duplicates are caught.
-    doc_text = document_text_of(rec)
-    hits = await _experience_dup_search(store, doc_text, _EXPERIENCE_DUP_K)
-    matches: list[tuple[bytes, Any]] = []
-    for uk, score in hits:
-        if uk == key or score <= _EXPERIENCE_DUP_THRESHOLD:
-            continue
-        # NB: a DISTINCT name -- `rec` is the new experience's record and is captured by
-        # the `_persist` closure above (resolved at call time). Rebinding `rec` here
-        # would make the fall-through `_persist("Saved")` below embed and store THIS
-        # record (or None, on a stale index entry) under the new experience's key.
-        hit_rec = Semantic_DB[uk]
-        if hit_rec is not None and hit_rec.kind == EntityKind.EXPERIENCE:
-            matches.append((uk, hit_rec))
-    if matches:
-        shown: dict[str, set[bytes]] = {}
-        for uk, hit_rec in matches:
-            shown.setdefault(hit_rec.name, set()).add(uk)
-        # +1 reserves the slot this very write_memory call will occupy: its own
-        # tool_call_log entry is appended only on dispatch exit (see execute's
-        # `finally`), so at this point len() does not yet count it. Without the +1
-        # the rejecting call itself would fall inside the next call's adjacency
-        # window and (being write_memory, not _ADJACENCY_SAFE) force adjacent=False.
-        session.dedup_block = DedupBlock(log_len=len(session.tool_call_log) + 1, shown=shown)
-        return (_render_dup_rejection(session, name, matches), False)
-
-    # No near-duplicate — write it.
-    return await _persist("Saved")
+    outcome, session.pending_refusal = await write_experience(
+        ml_state.connection, ml_state.name, "proof", name, desc, experience, pats_ascii,
+        session.runtime.created_memories, session.pending_refusal)
+    match outcome:
+        case Saved() | Updated():
+            session.written_names.append(name)
+            verb = "Updated" if isinstance(outcome, Updated) else "Saved"
+            return (f"{verb} experience `{name}`.", False)
+        case Possible_Duplicate(overlap):
+            return (_render_dup_rejection(session, name, overlap), False)
+        case Empty_Field(field):
+            return (_INVALID_WRITE_MEMORY_FIELD[field], True)
+        case Unreadable_Patterns(messages):
+            # The ML side self-describes (per-pattern "Could not parse pattern ...").
+            return ("\n\n".join(messages), True)
+        case Embedding_Failed():
+            return ("**The memory was NOT written.** The embedding service failed; "
+                    "try again later.", False)
+    raise AssertionError(f"write_experience answered {outcome!r}")
 
 
 def _find_lone_surrogate(obj, path: str = "") -> tuple[str, str] | None:
@@ -2728,14 +2584,6 @@ class ToolExecutor:
         if perm_error:
             return (perm_error, True)
 
-        # Generic per-session tool-call log (abstract id). Single dispatch
-        # chokepoint for BOTH drivers: the ClaudeCode MCP `call_tool` and the
-        # APIDriver both route built-in proof tools through here. Drives the
-        # write_memory dedup adjacency check (see _ADJACENCY_SAFE). The append is
-        # deferred to the `finally` below (on dispatch exit): a tool must NOT see
-        # its own entry while its logic runs — write_memory computing adjacency
-        # would otherwise always find itself in the window. The rejection path
-        # compensates with block.log_len = len + 1.
         is_error = False
         try:
             match name:
@@ -2875,12 +2723,6 @@ class ToolExecutor:
             # the whole single-process host down with every concurrent proof on it.
             session.settle_quit(TechnicalFailure(detail=msg))
             return (msg, True)
-        finally:
-            # Append AFTER dispatch (see the note at the top of execute): the
-            # in-flight call must not be part of its own adjacency window. Runs on
-            # every exit path (normal return, LMUnreachable return, re-raise,
-            # sys.exit), matching the prior always-append-once-dispatched behaviour.
-            session.tool_call_log.append(name)
 
         if name == "query" and not is_error:
             if time() - session.last_proof_op_time >= self._SEARCH_HINT_THRESHOLD:

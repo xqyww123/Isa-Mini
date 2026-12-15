@@ -453,12 +453,11 @@ async def _test_dedup_overwrite_same_run(root: Root, file: MyIO):
 
 @model_test("DedupRejectThenAdjacent", "Test_DedupRejectThenAdjacent.thy", 8, isolated_db=True)
 async def _test_dedup_reject_then_adjacent(root: Root, file: MyIO):
-    """[Adjacency mechanism] A non-adjacent near-duplicate write is REJECTED (T3,
-    'The memory was NOT written') and arms a dedup_block; an immediately-adjacent
-    re-call (nothing destructive in between) is then ACCEPTED (Case 2), even with
-    identical content. tool_call_log appends here mirror the dispatch layer
-    (ToolExecutor.execute appends on exit), which _write_memory_tool_logic relies
-    on for its adjacency window."""
+    """[Confirmation by name] A near-duplicate write under a new name is REJECTED
+    (T3, 'The memory was NOT written') and becomes the session's pending refusal;
+    the re-call under the refused name is then ACCEPTED as the agent's
+    confirmation (rule 2 of experience_store.write_experience), even with
+    identical content."""
     from .mcp_http_server import _write_memory_tool_logic
     session = root.session
     base = {
@@ -468,28 +467,26 @@ async def _test_dedup_reject_then_adjacent(root: Root, file: MyIO):
     # Seed A (fresh; no near-dup expected in the shared corpus for this topic).
     ra, ea = await _write_memory_tool_logic(session, {
         **base, "name": "dup_adj_a", "experience": "Use Obvious with derivative_eq_intros."})
-    session.tool_call_log.append("write_memory")     # dispatch-layer append (simulated)
     print_header("seed A", file)
     file.write(f"A_saved={ra.startswith('Saved')} result={ra}\n")
 
-    # Near-dup B (same patterns+desc), NON-adjacent -> T3 rejection.
+    # Near-dup B (same patterns+desc) under a new name -> T3 rejection.
     rb1, eb1 = await _write_memory_tool_logic(session, {
         **base, "name": "dup_adj_b", "experience": "Different how-to, same goal class."})
     print_header("near-dup B, first attempt", file)
     file.write(f"is_error={eb1}\n")
     file.write(f"rejected={rb1.startswith('**The memory was NOT written.**')}\n")
-    file.write(f"dedup_block_armed={session.dedup_block is not None}\n")
+    file.write(f"dedup_block_armed={session.pending_refusal is not None}\n")
     file.write(f"match_names_A={'dup_adj_a' in rb1}\n")
     file.write(f"B_saved_yet={'dup_adj_b' in session.runtime.created_memories}\n")
-    session.tool_call_log.append("write_memory")     # dispatch append for the rejected call
 
-    # Adjacent re-call of B (no destructive tool in between) -> Case 2 accept.
+    # Re-call of B under the refused name -> the confirmation, accepted.
     rb2, eb2 = await _write_memory_tool_logic(session, {
         **base, "name": "dup_adj_b", "experience": "Different how-to, same goal class."})
     print_header("near-dup B, adjacent re-call", file)
     file.write(f"is_error={eb2}\nresult={rb2}\n")
     file.write(f"B_now_saved={'dup_adj_b' in session.runtime.created_memories}\n")
-    file.write(f"dedup_block_cleared={session.dedup_block is None}\n")
+    file.write(f"dedup_block_cleared={session.pending_refusal is None}\n")
     file.write(f"written_names={session.written_names}\n")
 
     await _cleanup_created_memories(session)

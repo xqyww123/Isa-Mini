@@ -37,8 +37,9 @@ classifiers = [
 ]
 # Distribution names, not import names: `Isabelle_RPC_Host` is what you import, but
 # `isabelle-rpc` is what pip resolves -- the former 404s on PyPI, so the published
-# 0.3.5 could never be installed.  The floor is 0.5.1: AoA/model.py imports IsaTerm
-# from Isabelle_RPC_Host, which first ships there.  isabelle-rpc stopped publishing
+# 0.3.5 could never be installed.  The floor is 0.7.0: AoA's write_memory needs the pair
+# that the callback Experience.constituents answers from there (0.5.1 was the floor for
+# IsaTerm, which AoA/model.py imports).  isabelle-rpc stopped publishing
 # to PyPI after 0.4.0 (0.4.1 and later are conda-only), so pip cannot resolve this
 # floor -- deliberate, as in the embedding package's pyproject: an unresolvable floor
 # fails loudly where a lower one would install green and misbehave at runtime.
@@ -48,10 +49,12 @@ classifiers = [
 # in this list -- see optional-dependencies below.
 dependencies = [
     "msgpack>=1.1.2",
-    "isabelle-rpc>=0.5.1",
-    # >=0.5.0: the first version shipping Record.from_collection, which
-    # apply_live_name_if_member reads (DYNAMIC_MEMBER_NAMING_PLAN.md §4)
-    "Isabelle_Semantic_Embedding>=0.5.0",
+    "isabelle-rpc>=0.7.0",
+    # >=0.7.0: the first version shipping experience_store.write_experience and
+    # lookup's experience_category, which AoA calls; 0.5.0 shipped
+    # Record.from_collection, which apply_live_name_if_member reads
+    # (DYNAMIC_MEMBER_NAMING_PLAN.md §4)
+    "Isabelle_Semantic_Embedding>=0.7.0",
     "rich",  # main.py, module level
     "PyYAML>=6.0.3",
     "platformdirs>=4.9.4",

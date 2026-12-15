@@ -2430,7 +2430,8 @@ class Minilang_State:
                                        name_contains=name_contains,
                                        target_type=target_type,
                                        interpret_in_auto_embed=False,
-                                       ctxt=self.name)
+                                       ctxt=self.name,
+                                       experience_category="proof")
                 warnings = [_clean_warning(w) for w in warnings_raw]
                 scored_recs = [(score, rec, None) for score, rec in raw_results]
             else:
@@ -2478,7 +2479,7 @@ class Minilang_State:
                 # (Scale-mixing hit_rate∈[0,1] with the provider default scores is
                 # inherent to this vectorless path — cf. Q5 numeric mixing.)
                 if EntityKind.EXPERIENCE in kinds:
-                    exp_hit = await store._experience_hits(term_patterns, self.name)
+                    exp_hit = await store._experience_hits(term_patterns, self.name, "proof")
                     total += len(exp_hit)
                     for uk, hr in exp_hit.items():
                         rec = Semantic_DB[uk]
@@ -12371,12 +12372,11 @@ class Runtime:
         self.reported_missing_lemmas: list = []
         # Experience memories (write_memory) CREATED during this AoA invocation:
         # name -> universal key of the record last written under that name.
-        # Shared across planner + all workers via this runtime singleton. Drives
-        # the update semantics: re-writing the same name THIS run overwrites (the
-        # old uk is deleted from the semantic DB / vector store / inverted index
-        # before the new record is written); a name not in this map is a fresh
-        # create that never scans for, nor touches, a pre-existing memory from a
-        # prior run. See _write_memory_tool_logic and docs/EXPERIENCE_MEMORY.md.
+        # Shared across planner + all workers via this runtime singleton. The
+        # table of created experiences of experience_store.write_experience:
+        # re-writing a name of it THIS run, while that record is still stored,
+        # replaces the record. See _write_memory_tool_logic and
+        # docs/EXPERIENCE_MEMORY.md.
         self.created_memories: dict[str, bytes] = {}
         # The Task this proof tree is executing (UsualTask by default). One per
         # tree — shared by planner + workers + interaction forks. Set by the
@@ -12706,18 +12706,12 @@ class Session:
         # via RPC, so repeat callers (compaction / restart) reuse it; cleared when a
         # worker is retargeted (`WorkerHandle.retarget`).
         self._initial_prompt_cache: 'str | None' = None
-        # --- write_memory corpus-dedup handshake (adjacency mechanism) ---
-        # Generic per-session tool-call log: abstract tool ids appended at the
-        # single dispatch chokepoint (ToolExecutor.execute). MODULARITY red line:
-        # this stays a neutral log — the adjacency classification (_ADJACENCY_SAFE)
-        # is private to the dedup module (mcp_http_server), never mixed in here.
-        self.tool_call_log: 'list[tool]' = []
-        # Set when a write_memory was rejected as a possible duplicate; the next
-        # write_memory that is "adjacent" (only read/answer tools interleaved
-        # since) is accepted as the agent's confirmation. Per-session (each
-        # session runs its own handshake; forks are isolated). See DedupBlock in
-        # mcp_http_server and _write_memory_tool_logic.
-        self.dedup_block: 'Any' = None
+        # The pending refusal of a write_memory as a possible duplicate
+        # (experience_store.Pending_Refusal), until the next store: a write under
+        # the refused name confirms the experience is new, one under a name it
+        # showed replaces that experience. Per-session (forks are isolated). See
+        # _write_memory_tool_logic.
+        self.pending_refusal: 'Any' = None
         # Names actually PERSISTED (Saved/Updated) this session — drives the
         # memorize interaction's stage flow. A dedup-rejected first call that did
         # not land does NOT count. Per-session (a memorize fork accumulates only
@@ -13676,8 +13670,10 @@ class Session:
         from re-triggering on its own compaction and stops sibling interaction
         forks (Struggle/Refutation/Survey) from mis-firing it (they share the
         tree-wide Task). Fail-fast: a failure inside the fork PROPAGATES. A bug in
-        the memory subsystem (a bad write, an embed/index error, a pattern-
-        conversion throw) must surface loudly rather than hide behind a warning
+        the memory subsystem (a bad write, an index error, a pattern-conversion
+        throw, an embedding error other than the service failing after its
+        retries, which write_memory answers as a refusal) must surface loudly
+        rather than hide behind a warning
         while the proof still reports success — so a memorize failure CAN now abort
         the enclosing ``proof_done``/``worker_end`` path or the ``pre_compact`` hook
         (intended, so subsystem bugs are caught early). ``SessionQuit`` is the one

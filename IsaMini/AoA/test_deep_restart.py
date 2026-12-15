@@ -62,7 +62,6 @@ def make_session(*, parent=None, role=None, runtime=None, cls=Session):
     s._channel = None
     s._executor = None
     s._owned_tasks = set()
-    s.tool_call_log = []
     s.last_proof_op_time = 0.0
     s.logged = []
     s.meta = []

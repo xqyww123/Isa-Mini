@@ -73,7 +73,6 @@ def make_session(*, role=None, runtime=None):
     s.max_retries = 3
     s.max_tool_calls = 500
     s.timeout_seconds = 7200.0
-    s.tool_call_log = []
     s.last_proof_op_time = 0.0
     s.logged = []
     s.log_interaction = lambda tool_name, prompt: s.logged.append(
