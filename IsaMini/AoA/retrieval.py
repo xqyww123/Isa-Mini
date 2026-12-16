@@ -158,16 +158,13 @@ _PROOF_COMMAND_RE = re.compile(
     r"(?:lemma|lemmas|theorem|corollary|proposition|schematic_goal|by|apply|done)\s"
 )
 
-# A declaring-command source is supposed to be a SINGLE Isabelle command.  A
-# degenerate session-export-DB snapshot can instead hand back the whole theory
-# file as one `Command.unparsed` (see Semantic_Store.declaring_commands): such a
-# "source" carries a `theory <name> ... begin` header and/or runs hundreds of
-# lines.  Rendering it verbatim floods the agent context (observed: ~1270 lines
-# of Topological_Spaces leaked through the `query` tool).  This is downstream
-# defense-in-depth — the upstream ML guard is the primary fix, but the renderer
-# must never echo a whole theory regardless of what the fetch returns.  The
-# entity's own statement / interpretation is shown either way, so suppressing
-# the source loses nothing.
+# A declaring-command source is supposed to be a SINGLE Isabelle command.  The
+# fetch once handed back a whole theory file as one command (~1270 lines of
+# Topological_Spaces leaked through the `query` tool).  Upstream now re-cuts such
+# a dump and answers NONE on a miss (PIDE_State.recut_dump_source); this is
+# downstream defense-in-depth: the renderer never echoes a whole theory, whatever
+# the fetch returns.  The entity's own statement / interpretation is shown either
+# way, so suppressing the source loses nothing.
 _THEORY_HEADER_RE = re.compile(r"(?m)^\s*theory\s+\S+")
 _DEF_SOURCE_MAX_LINES = 100
 
@@ -997,7 +994,7 @@ async def _query_entity_core(connection, tag: EntityKind, name: str,
     # string.  `live_name` is fully qualified, so it interns to itself — the
     # direct branch and the short-name retry normalize here.
     try:
-        live_info, _, _ = (await retrieve_entities_with_diagnostics(
+        live_info, _ = (await retrieve_entities_with_diagnostics(
             connection, ctxt, [(tag, live_name)]))[0]
     except IsabelleError as e:
         return (str(e), True, None)

@@ -18263,31 +18263,23 @@ async def _test_query_whole_file_dump(root: Root, file: MyIO):
 
     Root cause has two layers:
 
-    * Upstream (ML, environment-dependent): `pide_state.command_at_position`
-      can return a DEGENERATE session-export-DB snapshot in which the whole
-      theory file is a single `Command.unparsed`, so the "declaring command
-      source" of a library theorem comes back as
-      the entire theory.  `PIDE_State.command_at_position` has a guard that
-      re-cuts such a dump (Tools/pide_state.ML, the `s <= 1` branch), but it
-      falls through to `NONE => SOME r` (returns the whole file) when the
-      entity offset does not land inside a re-cut command span.  This only
-      fires for theories resolved purely via a degenerate export DB, so it is
-      NOT reproducible on demand against a healthy REPL — against this REPL all
-      library theorems return a proper single-command source.
+    * Upstream (ML): the declaring-command fetch handed back the whole theory
+      as one `Command.unparsed`.  Semantic_Embedding has fixed it
+      (`PIDE_State.recut_dump_source`: a miss answers NONE, never the dump), so
+      it does not reproduce against a live REPL.
 
     * Downstream (Python, deterministic — what THIS test pins): the query
-      renderer (`_format_fetched_entity` -> `_format_with_definition`) only
-      suppresses the declaring-command source when it *starts* with a proof
-      keyword (`retrieval._PROOF_COMMAND_RE`).  A whole-theory blob starts with
-      a comment / `section` / `theory ...`, so it slips past that guard and is
-      printed verbatim, with NO length cap.
+      renderer (`_format_fetched_entity` -> `_format_with_definition`) then
+      suppressed the declaring-command source only when it *started* with a
+      proof keyword (`retrieval._PROOF_COMMAND_RE`).  A whole-theory blob starts
+      with a comment / `section` / `theory ...`, so it slipped past that guard
+      and was printed verbatim, with NO length cap.
 
-    The test forces the one environment-dependent upstream call
-    (`retrieval._definition_of_name`) to return a whole-theory blob —
-    exactly what the degenerate DB snapshot produces — and asserts the full
-    `query` tool (`_query_tool_logic`, real path) does NOT echo the theory body
-    back.  It fails today (no downstream cap) and passes once the renderer
-    guards against a whole-theory / oversized declaring-command source.
+    The test forces the upstream fetch (`retrieval._definition_of_name`, the
+    callback Semantic_Store.declaring_commands) to return a whole-theory blob,
+    as in the incident, and asserts the full `query` tool (`_query_tool_logic`,
+    real path) does NOT echo the theory body back.  It pins that downstream
+    guard (`retrieval._is_whole_theory_source`).
     """
     from Isabelle_RPC_Host.position import IsabellePosition
     from .retrieval import _query_tool_logic
@@ -18296,10 +18288,10 @@ async def _test_query_whole_file_dump(root: Root, file: MyIO):
     # Force the direct (non-fork) search path.
     root.session.interactive_retrieval = InteractiveRetrievalMode.NO
 
-    # A whole-theory blob, shaped exactly like the degenerate snapshot in the
-    # incident: a Title comment, then `section`, then `theory .. begin .. end`
-    # with many interior commands.  Crucially it does NOT start with a proof
-    # keyword, so `_PROOF_COMMAND_RE` does not catch it.
+    # A whole-theory blob, shaped exactly like the incident's dump: a Title
+    # comment, then `section`, then `theory .. begin .. end` with many interior
+    # commands.  Crucially it does NOT start with a proof keyword, so
+    # `_PROOF_COMMAND_RE` does not catch it.
     interior = "\n\n".join(
         f'lemma mock_interior_lemma_{i}: "({i}::nat) = {i}" by simp'
         for i in range(1, 40))
@@ -18316,9 +18308,9 @@ async def _test_query_whole_file_dump(root: Root, file: MyIO):
     )
     assert len(WHOLE_THEORY) > 2000, "fixture blob should be clearly theory-sized"
 
-    # Patch the (environment-dependent) declaring-command fetch so the degenerate
-    # whole-theory dump is produced deterministically, regardless of REPL/DB
-    # health. `_format_fetched_entity` calls this as a module global of retrieval.
+    # Patch the declaring-command fetch so the incident's whole-theory dump is
+    # produced deterministically, regardless of REPL/DB health.
+    # `_format_fetched_entity` calls this as a module global of retrieval.
     orig = _retrieval._definition_of_name
     fetch_called = []
 

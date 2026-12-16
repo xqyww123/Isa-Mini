@@ -78,7 +78,7 @@ def test_query_entity_core_shows_the_owner_functions_record(monkeypatch, uk):
         return uk, NAMES[uk]
 
     async def no_live_rendering(connection, ctxt, entities):
-        return [(None, None, None)]
+        return [(None, None)]
 
     monkeypatch.setattr(retrieval, "universal_key_and_name_of", key_and_name)
     monkeypatch.setattr(retrieval, "retrieve_entities_with_diagnostics", no_live_rendering)
@@ -100,7 +100,7 @@ def test_query_entity_core_of_a_constant_never_fetches_the_links(monkeypatch):
         return LE, "Foo.le"
 
     async def no_live_rendering(connection, ctxt, entities):
-        return [(None, None, None)]
+        return [(None, None)]
 
     monkeypatch.setattr(retrieval, "universal_key_and_name_of", key_and_name)
     monkeypatch.setattr(retrieval, "retrieve_entities_with_diagnostics", no_live_rendering)
@@ -115,7 +115,7 @@ def _state(monkeypatch):
     model._session_var.set(SimpleNamespace(enable_read_memory=True))
 
     async def resolved(entities):
-        return [((SimpleNamespace(unicode=n), [], [], [], True), None, None) for _, n in entities]
+        return [((SimpleNamespace(unicode=n), [], [], [], True), None) for _, n in entities]
 
     monkeypatch.setattr(state, "_retrieve_entity_with_diagnostics", resolved)
     monkeypatch.setattr(state, "_make_retrieved_entity",
