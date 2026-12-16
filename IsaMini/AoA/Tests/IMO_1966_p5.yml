@@ -81,20 +81,16 @@ proof:
       english: x(1) equals x(2) + x(3) + x(4)
       conclusion: x (1::nat) = x (2::nat) + x (3::nat) + x (4::nat)
     name: eq1
-    proof:
-      - step id: 1.1
-        operation: Obvious
-        with facts:
-          - h6: ¦a (1 :: nat) - a (2 :: nat)¦ * x (2 :: nat) + ¦a (1 :: nat) - a (3 :: nat)¦ * x (3 :: nat) + ¦a (1 :: nat) - a (4 :: nat)¦ * x (4 :: nat) = (1 :: real)
-          - h7: ¦a (2 :: nat) - a (1 :: nat)¦ * x (1 :: nat) + ¦a (2 :: nat) - a (3 :: nat)¦ * x (3 :: nat) + ¦a (2 :: nat) - a (4 :: nat)¦ * x (4 :: nat) = (1 :: real)
-          - assms(1): a (2 :: nat) < a (1 :: nat)
-          - assms(2): a (3 :: nat) < a (2 :: nat)
-          - assms(3): a (4 :: nat) < a (3 :: nat)
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `1.1` to provide the proof for the following goal.
+    pending proof goal:
+      x (1 :: nat) = x (2 :: nat) + x (3 :: nat) + x (4 :: nat)
 Unfinished Proof! Call command `edit` with action `fill` and target step `2` to provide the proof.
 --------------------------------------------------
 Overview
 --------------------------------------------------
-step 1: Have eq1 (proven)
+step 1: Have eq1
+  Unfinished Proof. Fill step `1.1`
 Unfinished Proof. Fill step `2`
 --------------------------------------------------
 After deleting failed Obvious
@@ -130,7 +126,6 @@ Overview
 --------------------------------------------------
 step 1: Have eq1
   Unfinished Proof. Fill step `1.1`
-  goal: x (1 :: nat) = x (2 :: nat) + x (3 :: nat) + x (4 :: nat)
 Unfinished Proof. Fill step `2`
 --------------------------------------------------
 After proving a1_gt_a3

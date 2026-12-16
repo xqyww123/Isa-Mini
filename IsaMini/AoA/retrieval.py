@@ -24,7 +24,7 @@ from Isabelle_RPC_Host.universal_key import (
 from Isabelle_Semantic_Embedding.semantics import (
     trunc_expr as _trunc_expr_base,
     trunc_expr,
-    _definition_at,
+    _definition_of_name,
     apply_live_name_if_member,
 )
 from Isabelle_Semantic_Embedding.links import retrieval_closure
@@ -160,7 +160,7 @@ _PROOF_COMMAND_RE = re.compile(
 
 # A declaring-command source is supposed to be a SINGLE Isabelle command.  A
 # degenerate session-export-DB snapshot can instead hand back the whole theory
-# file as one `Command.unparsed` (see PIDE_State.command_at_position): such a
+# file as one `Command.unparsed` (see Semantic_Store.declaring_commands): such a
 # "source" carries a `theory <name> ... begin` header and/or runs hundreds of
 # lines.  Rendering it verbatim floods the agent context (observed: ~1270 lines
 # of Topological_Spaces leaked through the `query` tool).  This is downstream
@@ -322,10 +322,11 @@ async def _format_fetched_entity(
     # so it is pure noise per the bundle's own description.  Skip it for proof
     # methods too: a tactic is shown by its declared interpretation, never by
     # its `method_setup` source (docs/TACTIC_DESIGN.md).
-    if (def_info is True and session is not None and f.position is not None
+    if (def_info is True and session is not None
             and f.entity.kind not in (EntityKind.THEOREM_COLLECTION, EntityKind.METHOD)):
         rs = ml_state or session.retrieval_state()
-        def_info = await _definition_at(rs.connection, f.position)
+        def_info = await _definition_of_name(rs.connection, f.entity.kind, f.entity.full_name,
+                                             ctxt=rs.name)
     if isinstance(def_info, tuple) and session is not None:
         source, cmd_pos = def_info
         if not _PROOF_COMMAND_RE.match(source) and not _is_whole_theory_source(source):

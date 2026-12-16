@@ -13,15 +13,22 @@ Result (is_error=False):
 - power2_eq_iff [manual]: (?x² = ?y²) = (?x = ?y ∨ ?x = - ?y)
 - real_divide_square_eq: ?r * ?a / (?r * ?r) = ?a / ?r
 - real_sqrt_four: sqrt (4 :: real) = (2 :: real)
+- idom.power2_eq_iff [manual]: class.idom ?times ?one ?plus ?zero ?minus ?uminus ⟶ (power.power ?one ?times ?x (2 :: nat) = power.power ?one ?times ?y (2 :: nat)) = (?x = ?y ∨ ?x = ?uminus ?y)
 - div_nat_eqI [manual]: ?n * ?q ≤ ?m ⟶ ?m < ?n * Suc ?q ⟶ ?m div ?n = ?q
 - square_eq_iff [manual]: (?a * ?a = ?b * ?b) = (?a = ?b ∨ ?a = - ?b)
 - power2_nat_le_eq_le [manual]: (?m² ≤ ?n²) = (?m ≤ ?n)
-- real_sqrt_sum_squares_mult_squared_eq: (sqrt ((?x² + ?y²) * (?xa² + ?ya²)))² = (?x² + ?y²) * (?xa² + ?ya²)
+- semidom_divide.dvd_div_eq_iff [manual]: class.semidom_divide ?divide ?plus ?minus ?zero ?times ?one ⟶ dvd.dvd ?times ?c ?a ⟶ dvd.dvd ?times ?c ?b ⟶ (?divide ?a ?c = ?divide ?b ?c) = (?a = ?b)
 - real_sqrt_eq_1_iff: (sqrt ?x = (1 :: real)) = (?x = (1 :: real))
+- real_sqrt_sum_squares_mult_squared_eq: (sqrt ((?x² + ?y²) * (?xa² + ?ya²)))² = (?x² + ?y²) * (?xa² + ?ya²)
 - quotient_of_def [manual]: quotient_of ?x = (THE (pair :: int × int). ?x = Fract (fst pair) (snd pair) ∧ (0 :: int) < snd pair ∧ coprime (fst pair) (snd pair))
   definition quotient_of :: "rat ⇒ int × int"
     where "quotient_of x =
       (THE pair. x = Fract (fst pair) (snd pair) ∧ snd pair > 0 ∧ coprime (fst pair) (snd pair))"
+- linordered_semidom.power2_eq_imp_eq [manual]: class.linordered_semidom ?plus ?minus ?less_eq ?less ?zero ?times ?one ⟶ power.power ?one ?times ?x (2 :: nat) = power.power ?one ?times ?y (2 :: nat) ⟶ ?less_eq ?zero ?x ⟶ ?less_eq ?zero ?y ⟶ ?x = ?y
+- linordered_semidom.power2_eq_iff_nonneg [manual]: class.linordered_semidom ?plus ?minus ?less_eq ?less ?zero ?times ?one ⟶ ?less_eq ?zero ?x ⟶ ?less_eq ?zero ?y ⟶ (power.power ?one ?times ?x (2 :: nat) = power.power ?one ?times ?y (2 :: nat)) = (?x =…
+  Assume `plus`, `minus`, the ordering `less_eq` (“≤”), the strict ordering `less`, `zero`, `times` and `one` form a linearly ordered semidomain — a commutative semiring with unit and no zero divisors, linearly ordered and compatible with addition and positive multiplication. For nonnegative elements `x` and `y`, their squares are equal if and only if the elements themselves are equal, where the square of an element means that element raised to the power `2`, i.e. multiplied by itself.
+- algebraic_semidom.dvd_div_eq_mult [manual]: class.algebraic_semidom ?divide ?plus ?minus ?zero ?times ?one ⟶ ?a ≠ ?zero ⟶ dvd.dvd ?times ?a ?b ⟶ (?divide ?b ?a = ?c) = (?b = ?times ?c ?a)
+  where `x ≠ y` abbreviates `¬ x = y`
 - sqr.simps(1): Num.sqr num.One = num.One
   primrec sqr :: ‹num ⇒ num›
     where
@@ -29,46 +36,34 @@ Result (is_error=False):
     | ‹sqr (Bit0 n) = Bit0 (Bit0 (sqr n))›
     | ‹sqr (Bit1 n) = Bit1 (Bit0 (sqr n + n))›
 - lemma_real_divide_sqrt_less [manual]: (0 :: real) < ?u ⟶ ?u / sqrt (2 :: real) < ?u
-- div_eq_dividend_iff [manual]: (0 :: nat) < ?m ⟶ (?m div ?n = ?m) = (?n = (1 :: nat))
 - real_sqrt_pow2: (0 :: real) ≤ ?x ⟶ (sqrt ?x)² = ?x
-- power2_eq_imp_eq [manual]: ?x² = ?y² ⟶ (0 :: ?'a) ≤ ?x ⟶ (0 :: ?'a) ≤ ?y ⟶ ?x = ?y
+- div_eq_dividend_iff [manual]: (0 :: nat) < ?m ⟶ (?m div ?n = ?m) = (?n = (1 :: nat))
 - quotient_of_number(3): quotient_of (numeral ?k) = (numeral ?k, (1 :: int))
-- split_div' [manual]: ?P (?m div ?n) = (?n = (0 :: nat) ∧ ?P (0 :: nat) ∨ (∃(q :: nat). (?n * q ≤ ?m ∧ ?m < ?n * Suc q) ∧ ?P q))
+- power2_eq_imp_eq [manual]: ?x² = ?y² ⟶ (0 :: ?'a) ≤ ?x ⟶ (0 :: ?'a) ≤ ?y ⟶ ?x = ?y
 - sqr_conv_mult [manual]: Num.sqr ?x = ?x * ?x
+- split_div' [manual]: ?P (?m div ?n) = (?n = (0 :: nat) ∧ ?P (0 :: nat) ∨ (∃(q :: nat). (?n * q ≤ ?m ∧ ?m < ?n * Suc q) ∧ ?P q))
 - sqrt_divide_self_eq [manual]: (0 :: real) ≤ ?x ⟶ sqrt ?x / ?x = inverse (sqrt ?x)
 - four_x_squared [manual]: (4 :: real) * ?x² = ((2 :: real) * ?x)²
 - real_sqrt_pow2_iff: ((sqrt ?x)² = ?x) = ((0 :: real) ≤ ?x)
+- linordered_idom.power2_abs [manual]: class.linordered_idom ?plus ?zero ?minus ?uminus ?less_eq ?less ?sgn ?abs ?times ?one ⟶ power.power ?one ?times (?abs ?a) (2 :: nat) = power.power ?one ?times ?a (2 :: nat)
 - dvd_div_eq_mult [manual]: ?a ≠ (0 :: ?'a) ⟶ ?a dvd ?b ⟶ (?b div ?a = ?c) = (?b = ?c * ?a)
-  where `x ≠ y` abbreviates `¬ x = y`
+- linordered_idom.power2_less_eq_zero_iff [manual]: class.linordered_idom ?plus ?zero ?minus ?uminus ?less_eq ?less ?sgn ?abs ?times ?one ⟶ ?less_eq (power.power ?one ?times ?a (2 :: nat)) ?zero = (?a = ?zero)
 - real_sqrt_one: sqrt (1 :: real) = (1 :: real)
+- semidom_divide.dvd_div_eq_cancel [manual]: class.semidom_divide ?divide ?plus ?minus ?zero ?times ?one ⟶ ?divide ?a ?c = ?divide ?b ?c ⟶ dvd.dvd ?times ?c ?a ⟶ dvd.dvd ?times ?c ?b ⟶ ?a = ?b
+- semidom_divide.dvd_div_eq_0_iff [manual]: class.semidom_divide ?divide ?plus ?minus ?zero ?times ?one ⟶ dvd.dvd ?times ?b ?a ⟶ (?divide ?a ?b = ?zero) = (?a = ?zero)
 - quotient_of_denom_pos [manual]: quotient_of ?r = (?p, ?q) ⟶ (0 :: int) < ?q
 - int_div_pos_eq [manual]: ?a = ?b * ?q + ?r ⟶ (0 :: int) ≤ ?r ⟶ ?r < ?b ⟶ ?a div ?b = ?q
-- div_le_dividend: ?m div ?n ≤ ?m
 - real_sqrt_zero: sqrt (0 :: real) = (0 :: real)
-- Quotient3I [manual]: (∀(a :: ?'a). ?Abs (?Rep a) = a) ⟶ (∀(a :: ?'a). ?R (?Rep a) (?Rep a)) ⟶ (∀r (s :: ?'b). ?R r s = (?R r r ∧ ?R s s ∧ ?Abs r = ?Abs s)) ⟶ Quotient3 ?R ?Abs ?Rep
+- div_le_dividend: ?m div ?n ≤ ?m
+- linordered_idom.abs_square_eq_1 [manual]: class.linordered_idom ?plus ?zero ?minus ?uminus ?less_eq ?less ?sgn ?abs ?times ?one ⟶ (power.power ?one ?times ?x (2 :: nat) = ?one) = (?abs ?x = ?one)
+- normalization_semidom_multiplicative.dvd_normalize_div [manual]: class.normalization_semidom_multiplicative ?divide ?plus ?minus ?zero ?times ?one ?unit_factor ?normalize ⟶ dvd.dvd ?times ?b ?a ⟶ ?normalize (?divide ?a ?b) = ?divide (?normalize ?a) (?normalize ?b)
+- linordered_idom.zero_le_power2 [manual]: class.linordered_idom ?plus ?zero ?minus ?uminus ?less_eq ?less ?sgn ?abs ?times ?one ⟶ ?less_eq ?zero (power.power ?one ?times ?a (2 :: nat))
 - real_sqrt_unique [manual]: ?y² = ?x ⟶ (0 :: real) ≤ ?y ⟶ sqrt ?x = ?y
-- less_eq_div_iff_mult_less_eq [manual]: (0 :: nat) < ?q ⟶ (?m ≤ ?n div ?q) = (?m * ?q ≤ ?n)
+- Quotient3I [manual]: (∀(a :: ?'a). ?Abs (?Rep a) = a) ⟶ (∀(a :: ?'a). ?R (?Rep a) (?Rep a)) ⟶ (∀r (s :: ?'b). ?R r s = (?R r r ∧ ?R s s ∧ ?Abs r = ?Abs s)) ⟶ Quotient3 ?R ?Abs ?Rep
 - sqrt_le_D [manual]: sqrt ?x ≤ ?y ⟶ ?x ≤ ?y²
+- less_eq_div_iff_mult_less_eq [manual]: (0 :: nat) < ?q ⟶ (?m ≤ ?n div ?q) = (?m * ?q ≤ ?n)
+- semiring_1_no_zero_divisors.zero_eq_power2 [manual]: class.semiring_1_no_zero_divisors ?one ?times ?plus ?zero ⟶ (power.power ?one ?times ?a (2 :: nat) = ?zero) = (?a = ?zero)
 - abs_power2: ¦?a²¦ = ?a²
-- div_mult2_eq [manual]: ?m div (?n * ?q) = ?m div ?n div ?q
-- linordered_ring.zero_le_square [manual]: class.linordered_ring ?plus ?zero ?minus ?uminus ?less_eq ?less ?abs ?times ⟶ ?less_eq ?zero (?times ?a ?a)
-- real_inv_sqrt_pow2 [manual]: (0 :: real) < ?x ⟶ (inverse (sqrt ?x))² = inverse ?x
-- split_div [manual]: ?P (?m div ?n) = ((?n = (0 :: nat) ⟶ ?P (0 :: nat)) ∧ (?n ≠ (0 :: nat) ⟶ (∀i (j :: nat). j < ?n ∧ ?m = ?n * i + j ⟶ ?P i)))
-- quotient_of_denom_pos' [manual]: (0 :: int) < snd (quotient_of ?r)
-- quotientI [manual]: ?x ∈ ?A ⟶ ?r `` {?x} ∈ ?A // ?r
-  where `({} :: ?'a set)` abbreviates `(⊥ :: ?'a set)`
-- sqrt_even_pow2 [manual]: even ?n ⟶ sqrt ((2 :: real) ^ ?n) = (2 :: real) ^ (?n div (2 :: nat))
-  where `even a` abbreviates `(2 :: ?'a) dvd a`
-- real_of_nat_div [manual]: ?d dvd ?n ⟶ real (?n div ?d) = real ?n / real ?d
-  where `real` abbreviates `of_nat`
-- real_sqrt_eq_0_iff: (sqrt ?x = (0 :: real)) = (?x = (0 :: real))
-- div_pos_geq [manual]: (0 :: int) < ?l ⟶ ?l ≤ ?k ⟶ ?k div ?l = (?k - ?l) div ?l + (1 :: int)
-- quotient_of_div [manual]: quotient_of ?r = (?n, ?d) ⟶ ?r = rat_of_int ?n / rat_of_int ?d
-  where `rat_of_int` abbreviates `of_int`
-- quotient_of_coprime [manual]: quotient_of ?r = (?p, ?q) ⟶ coprime ?p ?q
-- Quotient3_rat [manual]: Quotient3 ratrel Abs_Rat Rep_Rat
-  quotient_type rat = "int × int" / partial: "ratrel"
-    morphisms Rep_Rat Abs_Rat
 Query: divisibility and square result; term patterns: _ dvd _ + _; type patterns: nat; name contains: dvd
   3 entities match the filters — 3 new, 0 shown earlier are not shown again.
 Query: quotient is a perfect square
@@ -84,15 +79,15 @@ Null kinds result (is_error=False):
   The successor function on natural numbers, taking one natural number and returning the next one (`nat ⇒ nat`). Informally, `Suc n` denotes `n + 1`. It is the operation that, applied repeatedly to zero, generates every natural number. It is the counterpart, lifted to the abstract type `nat`, of the raw successor operation on the underlying individuals.
   definition Suc :: "nat ⇒ nat"
     where "Suc n = Abs_Nat (Suc_Rep (Rep_Nat n))"
+- semiring_1.of_nat: ?'a ⇒ (?'a ⇒ ?'a ⇒ ?'a) ⇒ ?'a ⇒ nat ⇒ ?'a
+  The canonical embedding of the natural numbers into a semiring with a multiplicative identity (a type with addition, multiplication, a zero element and a one element, where `0` and `1` differ). This is the locale-parameter form of the function usually written `of_nat`: the semiring's one element, its addition operation, and its zero element are supplied explicitly as the first three arguments, and the fourth argument is a natural number `n`; the result is the element of the semiring obtained by adding the one element to the zero element `n` times. So the natural number `0` is sent to the semiring's zero, `1` to the semiring's one, `2` to `1 + 1`, and so on.
+  definition of_nat :: "nat ⇒ 'a"
+    where "of_nat n = (plus 1 ^^ n) 0"
 - natural_of_nat: nat ⇒ natural
   The function that converts an ordinary mathematical natural number of type `nat` into the corresponding value of the code-generation type `natural`.
   typedef natural = "UNIV :: nat set"
     morphisms nat_of_natural natural_of_nat
 - of_nat: nat ⇒ ?'a
   The canonical embedding of the natural numbers into any semiring that has a multiplicative identity (a type with addition, multiplication, a zero, and a one satisfying the usual arithmetic laws). It takes a natural number `n` and returns the corresponding element of the target type, namely the result of adding the target's one to itself `n` times (so zero maps to the target's zero and each successor adds one more). In short, it interprets a natural number as the matching element built from repeated additions of one in the semiring.
-  definition of_nat :: "nat ⇒ 'a"
-    where "of_nat n = (plus 1 ^^ n) 0"
-- case_natural: ?'t ⇒ (natural ⇒ ?'t) ⇒ natural ⇒ ?'t
-  The case-distinction combinator for the type `natural`, viewed as built from the two constructors zero and successor. Given a value to return for the zero case and a function to apply in the successor case, it inspects a `natural` argument: if the argument is zero it returns the first value, and if it is the successor of some `natural` value `m` it applies the function to `m`.
-  old_rep_datatype "0::natural" Suc
+  associated with `definition of_nat`
 5 new, 0 shown earlier are not shown again.

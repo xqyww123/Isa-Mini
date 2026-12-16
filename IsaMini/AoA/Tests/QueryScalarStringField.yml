@@ -16,15 +16,15 @@ Result (is_error=False):
 - Not_eq_iff: ((¬ ?P) = (¬ ?Q)) = (?P = ?Q)
 - bool.expand [manual]: (?bool = True) = (?bool' = True) ⟶ ?bool = ?bool'
   free_constructors (discs_sels) case_bool for True | False
-- eqTrueI [manual]: ?P ⟶ ?P = True
 - equal.equal_eq [manual]: class.equal ?equal ⟶ ?equal ?x ?y = (?x = ?y)
   class equal =
     fixes equal :: "'a ⇒ 'a ⇒ bool"
     assumes equal_eq: "equal x y ⟷ x = y"
 - eqTrueE [manual]: ?P = True ⟶ ?P
+- eqTrueI [manual]: ?P ⟶ ?P = True
 - identity_equivp [manual]: equivp ((=) :: ?'a ⇒ ?'a ⇒ bool)
 Query: P = Q if and only if P ⟶ Q ∧ Q ⟶ P; name contains: iff
-  2813 entities match the filters 15 shown — 15 new, 0 shown earlier are not shown again.
+  2820 entities match the filters 15 shown — 15 new, 0 shown earlier are not shown again.
 Query: equality of booleans is equivalence: (P = Q) = (P ⟶ Q ∧ Q ⟶ P)
   15 new, 0 shown earlier are not shown again.
 
