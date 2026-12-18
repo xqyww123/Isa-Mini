@@ -3954,11 +3954,24 @@ theory_test("AutoIntroDecision_Minilang", "Auto_Intro_Decision_Test.thy")
 # --- the sample plugin (Tests/Sample_Plugin.thy, Tests/sample_plugin/): user-defined
 # proof operations end to end (docs/USER_OPERATIONS.md section 9) -------------------
 
-@model_test("UserOp_Apply", "Test_UserOp_Apply.thy", 8)
+@model_test("UserOp_Apply", "Test_UserOp_Apply.thy", 17)
 async def _test_UserOp_Apply(root: Root, file: MyIO):
-    from .Tests.sample_plugin import Apply
+    from .Tests.sample_plugin import Apply, HaveText
     print_header("Initial YAML", file)
     root.print(0, file)
+    await root.fill("1", [Apply.gen_single({
+        "thought": "a method that fills the stack", "method": "overflow"})])
+    print_header("Apply overflow: the step fails, and the session goes on", file)
+    root.print(0, file)
+    root.session.age += 1
+    await root.fill("1", [HaveText.gen_single({
+        "thought": "a claim that fills the stack", "name": "h", "statement": "trap False",
+        "proof": [{"operation": "Obvious", "facts": []}]})])
+    print_header("Obvious fills the stack: its goal stays open to another Obvious", file)
+    root.print(0, file)
+    file.write(f"barred from Obvious: {root.locate_node('1')._is_trivial is False}\n")
+    await root.delete(["1"])
+    root.session.age += 1
     await root.fill("1", [Apply.gen_single({
         "thought": "split the conjunction with a method", "method": "(rule conjI)"})])
     print_header("Apply (rule conjI): two derived subgoals, the method text echoed by the plugin's own message", file)

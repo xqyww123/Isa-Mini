@@ -1133,6 +1133,19 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
 
       (* Local callback definitions - all share state, counters, messages via closure *)
 
+      (* A breakdown (Exn.Interrupt_Breakdown) in the agent's proof work is that
+         work's failure, and the agent goes on; a proper interrupt ends the run.
+         model.py's Obvious recognises the sentence. *)
+      fun breakdown_as_error site f x =
+        (case Exn.capture f x of
+           Exn.Exn exn =>
+             if Interrupt_Family.all_breakdown exn then
+               (Exception_Log.record_breakdown site exn;
+                error "Isabelle stopped in the middle of this, without an error message. \
+                  \It probably ran out of stack space; a looping simp rule is a common cause.")
+             else Exn.reraise exn
+         | Exn.Res y => y)
+
       val proof_opr_callback = {
         name = \<^unchecked_name>\<open>IsaMini.proof_opr\<close>,
         on_interrupt = Remote_Procedure_Calling.Reraise,
@@ -1152,13 +1165,12 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                  an instantiation answer) is not this op's (A3) *)
               val _ = messages := []
               val s0 = get_state from
-              val result = Exn.capture (fn () =>
+              val result = Exn.capture (breakdown_as_error \<^unchecked_name>\<open>IsaMini.proof_opr\<close> (fn () =>
                 let val (time, s1) =
                       Phi_Proof_Store.timing
                         (fn () => MiniLang_Agent.interpret (current_config ()) opr s0) ()
                     val ctxt' = Minilang.context_of s1
                     val msgs = clean_report ()
-                    val _ = state := Symtab.update (to, s1) (!state)
                     (* the operation interpret_i ran, by the same lookup: its
                        pack_message may claim a message of this step *)
                     val running_op =
@@ -1167,8 +1179,11 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                            SOME (MiniLang_Agent_Plugin.the_operation
                                    (Proof_Context.theory_of (Minilang.context_of s0)) name)
                        | _ => NONE)
-                 in (ctxt', running_op, msgs, flat_goal_of s1,
-                     Phi_Proof_Store.ms_of_times time) end) ()
+                    val answer = (ctxt', running_op, msgs, flat_goal_of s1,
+                                  Phi_Proof_Store.ms_of_times time)
+                    (* last: a failure anywhere above leaves the table as it was *)
+                    val _ = state := Symtab.update (to, s1) (!state)
+                 in answer end)) ()
               (* Drain reporter messages on EVERY path: the success branch already
                  drained via clean_report, but a NOTICE pushed before a failure
                  (e.g. an Agent Hint notice fired during term checking) would
@@ -1478,6 +1493,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           (packList (packPair (packString, packString)),
            packList (packPair (packString, packString)))),
         function = (fn (state_id, opr) =>
+          breakdown_as_error \<^unchecked_name>\<open>IsaMini.schematic_vars_of_derived_subgoals\<close> (fn () =>
           let val s0 = get_state state_id
               val (s1, prerun_msgs) =
                 Minilang.record_reporter (MiniLang_Agent.interpret (current_config ()) opr) s0
@@ -1491,7 +1507,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                  Term.add_tvars g [] |> rev |> map (fn (xi, S) =>
                    (Term.string_of_vname xi, string_of_sort S))))
               subgoals
-          end handle Minilang.OPR_FAIL (Minilang.PROOF_FAIL, msg) =>
+          end) () handle Minilang.OPR_FAIL (Minilang.PROOF_FAIL, msg) =>
               error (RPC_Pretty.trim_markup msg)
             | Minilang.OPR_FAIL (Minilang.INVALID_OPR, msg) =>
               error (RPC_Pretty.trim_markup msg)
@@ -1641,7 +1657,8 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
         function = (fn (state_id, stmts) =>
           let val s0 = get_state state_id
               val ctxt = Minilang.context_of s0
-          in map (fn stmt => \<^try>\<open>
+          in map (fn stmt =>
+               breakdown_as_error \<^unchecked_name>\<open>IsaMini.validate_prove_in_time\<close> (fn () => \<^try>\<open>
                (* Mirror pre_resolve_fact: allow schematic vars and fix them
                   before probing, so edit-time validation matches execution. *)
                let val prop = MiniLang_Agent.read_prop_schematic ctxt stmt
@@ -1658,7 +1675,8 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                catch ERROR msg => SOME (RPC_Pretty.trim_markup msg)
                    | Minilang.OPR_FAIL (_, msg) => SOME (RPC_Pretty.trim_markup msg)
                    | Timeout.TIMEOUT _ => SOME "Timed out"
-                   | exn => SOME (RPC_Pretty.trim_markup (Runtime.exn_message exn))\<close>
+                   | exn => SOME (RPC_Pretty.trim_markup (Runtime.exn_message exn))\<close>) ()
+               handle ERROR msg => SOME msg   (*a breakdown's alone: the others are caught above*)
             ) stmts
           end),
         timeout = NONE

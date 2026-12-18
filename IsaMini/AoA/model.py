@@ -8355,6 +8355,8 @@ class Obvious_ToolArg(TypedDict):
 
 @proof_operation("Obvious", Obvious_ToolArg)
 class Obvious(Leaf):
+    # how agent_server.ML's `breakdown_as_error` begins its sentence
+    _BREAKDOWN = "Isabelle stopped in the middle of this"
     def __init__(self, config: NodeConfig, arg: Obvious_ToolArg):
         if config.parent is not None and config.parent._is_trivial is False:
             raise GoalIsNontrivial(config.parent)
@@ -8462,9 +8464,12 @@ class Obvious(Leaf):
                 _backfill_recorded_fact_proofs(self.fact_refs, self.resulting_state())
             elif self.status.status == EvaluationStatus.Status.FAILURE:
                 # Only record "not trivial" when a fair attempt actually
-                # happened: if a requested fact never reached the hammer, this
-                # run does not license blocking the next one.
-                if not self._facts_dropped:
+                # happened: if a requested fact never reached the hammer, or
+                # Isabelle broke down in the middle, this run does not license
+                # blocking the next one.
+                broke_down = (self.status.reason is not None
+                              and self._BREAKDOWN in self.status.reason.reason)
+                if not (self._facts_dropped or broke_down):
                     self.parent._is_trivial = False
     def the_operation(self) -> 'Minilang_Operation | FailureReason':
         # Always run a real sledgehammer, at any depth: failures surface

@@ -9,6 +9,52 @@ goal: (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
 proof: empty
 Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
 --------------------------------------------------
+Apply overflow: the step fails, and the session goes on
+--------------------------------------------------
+variables:
+  - y: int
+  - x: int
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
+proof:
+  - step id: 1
+    thought: a method that fills the stack
+    operation: Apply
+    method: overflow
+    Error: |
+      Fail to apply the method.
+      Isabelle stopped in the middle of this, without an error message. It probably ran out of stack space; a looping simp rule is a common cause.
+Unfinished Proof! Call command `edit` with action `fill` and target step `2` to provide the proof for the following goal.
+pending proof goal:
+  (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
+--------------------------------------------------
+Obvious fills the stack: its goal stays open to another Obvious
+--------------------------------------------------
+variables:
+  - y: int
+  - x: int
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
+proof:
+  - step id: 1
+    thought: a claim that fills the stack
+    operation: HaveText
+    name: h
+    statement: trap False
+    proof:
+      - step id: 1.1
+        operation: Obvious
+        Error: Isabelle stopped in the middle of this, without an error message. It probably ran out of stack space; a looping simp rule is a common cause.
+    Unfinished Proof! Call command `edit` with action `fill` and target step `1.1` to replace it with a proof.
+    pending proof goal:
+      trap False
+Unfinished Proof! Call command `edit` with action `fill` and target step `2` to provide the proof for the following goal.
+pending proof goal:
+  premises:
+    - h: trap False
+  goal: (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
+barred from Obvious: False
+--------------------------------------------------
 Apply (rule conjI): two derived subgoals, the method text echoed by the plugin's own message
 --------------------------------------------------
 variables:
