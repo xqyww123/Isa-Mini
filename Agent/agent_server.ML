@@ -75,7 +75,7 @@ val give_up_message : reason -> string -> string
 val method_error : exn -> 'a
 
 (* The Minilang configuration shared by live agent runs and `aoa_replay` (D35).
-   Twelve unconditional Config.puts; the conditional
+   Thirteen unconditional Config.puts; the conditional
    `auto_interpret_for_embedding` put stays with the caller. *)
 val configure_for_minilang : Proof.context -> Proof.context
 
@@ -685,6 +685,9 @@ fun configure_for_minilang ctxt = ctxt
       |> Config.put Minilang.high_auto_mode true
       |> Config.put Minilang.auto_calculation false
       |> Config.put Printer.show_markup false
+      (* The agent sees no term bindings, so terms are printed with none folded
+         (Show_Term_Bindings); its ?x keeps the meanings it has in Minilang. *)
+      |> Config.put Show_Term_Bindings.show_term_bindings false
       |> Config.put Phi_Proof_Store.enable_proof_store false
       (* Under `subgoals`, an induction / case-split rule with
        * `consumes > 0` and insufficient `using` facts yields
@@ -921,7 +924,10 @@ fun make_retrieve_entity_callback (mk_roles : Proof.context -> thm list -> strin
                                packList packString, packList packString, packBool)),
        packOption packString)),
   function = (fn (gctx, entities) =>
-    let val ctxt = Context.proof_of gctx
+    let (* the caller's context: printed for the agent and unchecked for abbreviations,
+           with no term bindings folded (Show_Term_Bindings) *)
+        val ctxt = Context.proof_of gctx
+          |> Config.put Show_Term_Bindings.show_term_bindings false
         val thy = Proof_Context.theory_of ctxt
         (* built at most once per invocation, and only if a theorem-kind
            entity is actually retrieved *)
@@ -1106,7 +1112,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
         let val ret = rev (!messages)
          in messages := []; ret end
 
-      (* Configure context (D35 shared function; the 13th, conditional put
+      (* Configure context (D35 shared function; the 14th, conditional put
          stays here with the caller) *)
       val ctxt = configure_for_minilang ctxt0
       val (agent_cfg, _) = cfg
