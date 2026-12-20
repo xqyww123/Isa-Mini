@@ -3954,28 +3954,36 @@ theory_test("AutoIntroDecision_Minilang", "Auto_Intro_Decision_Test.thy")
 # --- the sample plugin (Tests/Sample_Plugin.thy, Tests/sample_plugin/): user-defined
 # proof operations end to end (docs/USER_OPERATIONS.md section 9) -------------------
 
-@model_test("UserOp_Apply", "Test_UserOp_Apply.thy", 33)
+@model_test("UserOp_Apply", "Test_UserOp_Apply.thy", 38)
 async def _test_UserOp_Apply(root: Root, file: MyIO):
     from .Tests.sample_plugin import Apply, HaveText
     from .toplevel import _replay_assembled_proof
 
-    # Each method would succeed if called once more than its failure count.
     conn = root.ml_state.connection
-    def apply(method):
+
+    def apply(method: str):
         return Minilang_Operation("USER", (Apply.operation_name(), method)).pack()
 
-    ok, state, err, _ = await _replay_assembled_proof(
-        conn, [apply("replay_breakdown"), apply("(rule conjI)")], "retry")
-    if not ok or state != "$replay_2":
+    async def live(method: str):
+        await conn.callback("IsaMini.proof_opr", ("$init", "$live", apply(method)))
+
+    await live("(replay_probe reset)")
+    # Repeating the split fails. Skipping the retry leaves an inequality,
+    # not the negation that notI needs.
+    ops = [apply("(replay_probe prefix, rule conjI)"),
+           apply("(replay_probe retry, rule leI)"), apply("(rule notI)")]
+    ok, state, err, _ = await _replay_assembled_proof(conn, ops, "retry")
+    if not ok or state != "$replay_3":
         raise TestFailed(f"Replay did not continue past the breakdown: {err}")
-    for method, reason in [("replay_twice", Obvious._BREAKDOWN),
-                           ("replay_error", "ordinary failure"),
-                           ("replay_mixed", "mixed failure")]:
-        ok, _, err, _ = await _replay_assembled_proof(conn, [apply(method)], method)
+    for probe, reason in [("twice", Obvious._BREAKDOWN),
+                          ("ordinary", "ordinary failure"),
+                          ("mixed", "mixed failure")]:
+        method = apply(f"(replay_probe {probe})")
+        ok, _, err, _ = await _replay_assembled_proof(conn, [method], probe)
         if ok or not err or reason not in err:
-            raise TestFailed(f"{method}: expected {reason!r}, got {err!r}")
+            raise TestFailed(f"{probe}: expected {reason!r}, got {err!r}")
     try:
-        await conn.callback("IsaMini.proof_opr", ("$init", "$live", apply("live_breakdown")))
+        await live("(replay_probe live)")
     except IsabelleError as exn:
         if not any(Obvious._BREAKDOWN in msg for msg in exn.errors):
             raise
