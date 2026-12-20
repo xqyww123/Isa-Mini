@@ -3954,9 +3954,34 @@ theory_test("AutoIntroDecision_Minilang", "Auto_Intro_Decision_Test.thy")
 # --- the sample plugin (Tests/Sample_Plugin.thy, Tests/sample_plugin/): user-defined
 # proof operations end to end (docs/USER_OPERATIONS.md section 9) -------------------
 
-@model_test("UserOp_Apply", "Test_UserOp_Apply.thy", 17)
+@model_test("UserOp_Apply", "Test_UserOp_Apply.thy", 33)
 async def _test_UserOp_Apply(root: Root, file: MyIO):
     from .Tests.sample_plugin import Apply, HaveText
+    from .toplevel import _replay_assembled_proof
+
+    # Each method would succeed if called once more than its failure count.
+    conn = root.ml_state.connection
+    def apply(method):
+        return Minilang_Operation("USER", (Apply.operation_name(), method)).pack()
+
+    ok, state, err, _ = await _replay_assembled_proof(
+        conn, [apply("replay_breakdown"), apply("(rule conjI)")], "retry")
+    if not ok or state != "$replay_2":
+        raise TestFailed(f"Replay did not continue past the breakdown: {err}")
+    for method, reason in [("replay_twice", Obvious._BREAKDOWN),
+                           ("replay_error", "ordinary failure"),
+                           ("replay_mixed", "mixed failure")]:
+        ok, _, err, _ = await _replay_assembled_proof(conn, [apply(method)], method)
+        if ok or not err or reason not in err:
+            raise TestFailed(f"{method}: expected {reason!r}, got {err!r}")
+    try:
+        await conn.callback("IsaMini.proof_opr", ("$init", "$live", apply("live_breakdown")))
+    except IsabelleError as exn:
+        if not any(Obvious._BREAKDOWN in msg for msg in exn.errors):
+            raise
+    else:
+        raise TestFailed("A live operation was retried")
+
     print_header("Initial YAML", file)
     root.print(0, file)
     await root.fill("1", [Apply.gen_single({

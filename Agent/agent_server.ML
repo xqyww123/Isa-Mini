@@ -1171,7 +1171,8 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                  an instantiation answer) is not this op's (A3) *)
               val _ = messages := []
               val s0 = get_state from
-              val result = Exn.capture (breakdown_as_error \<^unchecked_name>\<open>IsaMini.proof_opr\<close> (fn () =>
+              val site = \<^unchecked_name>\<open>IsaMini.proof_opr\<close>
+              fun run () =
                 let val (time, s1) =
                       Phi_Proof_Store.timing
                         (fn () => MiniLang_Agent.interpret (current_config ()) opr s0) ()
@@ -1189,7 +1190,23 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                                   Phi_Proof_Store.ms_of_times time)
                     (* last: a failure anywhere above leaves the table as it was *)
                     val _ = state := Symtab.update (to, s1) (!state)
-                 in answer end)) ()
+                 in answer end
+              (* Only the final verification retries a step. Reuse s0 and discard
+                 the failed attempt's reports, premise numbering and timing. *)
+              fun replay () =
+                let val counter = #prem_counter counters
+                    val start = Synchronized.value counter
+                 in case Exn.capture_body run of
+                      Exn.Res answer => answer
+                    | Exn.Exn exn =>
+                        if Interrupt_Family.all_breakdown exn then
+                          (Exception_Log.record_breakdown site exn;
+                           messages := [];
+                           Synchronized.change counter (K start);
+                           run ())
+                        else Exn.reraise exn
+                end
+              val result = Exn.capture_body (breakdown_as_error site (if !replay_mode then replay else run))
               (* Drain reporter messages on EVERY path: the success branch already
                  drained via clean_report, but a NOTICE pushed before a failure
                  (e.g. an Agent Hint notice fired during term checking) would
