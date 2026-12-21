@@ -35,11 +35,14 @@ fun AoA_REPL_App (cin, cout, toplevel) =
                     unpackPair (unpackCfg, unpackBudget), unpackOption unpackString,
                     unpackOption unpackString, unpackOption unpackString))
       val transition = Toplevel.empty
-            |> Toplevel.proof (
-                  Proof.refine_primitive (fn ctxt => fn sequent =>
+            |> Toplevel.proof (fn state =>
+                (* Proof.goal uses the same CONTEXT_METHOD prelude as "by aoa"
+                   to split multiple shows. Keep the raw sequent for failures. *)
+                let val {context, goal, ...} = Proof.goal state
+                in Proof.refine_primitive (fn _ => fn sequent =>
                     let val ctxt = case log_dir_override
-                                    of SOME dir => Config.put MiniLang_Agent_AoA.AoA_log_dir dir ctxt
-                                     | NONE => ctxt
+                                    of SOME dir => Config.put MiniLang_Agent_AoA.AoA_log_dir dir context
+                                     | NONE => context
                         val ctxt = case retrieval_forking_override
                                     of SOME v => Config.put MiniLang_Agent_AoA.AoA_retrieval_forking v ctxt
                                      | NONE => ctxt
@@ -67,7 +70,7 @@ fun AoA_REPL_App (cin, cout, toplevel) =
                                    write_store = NONE,
                                    async_mode = Phi_Sledgehammer_Solver.Sync,
                                    task = MiniLang_Agent_AoA.usual,
-                                   user_operations = []} (ctxt, sequent)
+                                   user_operations = []} (ctxt, goal)
                             (* This join is one of the two sanctioned sync-call-site
                                exceptions (§2.5): the mode is hard-wired Sync here, so
                                `products` is a fulfilled Future.value and the join is
@@ -128,8 +131,8 @@ fun AoA_REPL_App (cin, cout, toplevel) =
                                 REPL_Server.output_err cout (Runtime.exn_message E)
                               ; BinIO.StreamIO.flushOut cout
                               ; raise E )\<close>
-                    end)
-                  )
+                    end) state
+                end)
       val (_, toplevel') = PIDE_Loader.with_theory_options (Toplevel.command_errors transition) toplevel
    in the_default toplevel toplevel'
   end

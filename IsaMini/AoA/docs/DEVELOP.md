@@ -380,7 +380,10 @@ The driver slot is `f"{mode}.{name}"` = `"test.<name>"`. On the Python side `Isa
 (`toplevel.py`) splits it into `("test", name)`, looks up the `_test_driver` sentinel registered at
 `Session.Driver["test"]`, and calls `TESTS[name].run(connection, log_dir, global_context, ptree)`.
 `global_context` (a `Context`) and `ptree` (the `(Goal|None, int)`) come from the live `by aoa`
-sequent the ML side captured via `Proof.refine_primitive`.
+sequent. The REPL reads `Proof.goal`, which splits the Pure conjunction from multiple
+`shows` clauses through the same `Method.CONTEXT_METHOD` prelude as `by aoa`. It calls
+`run_AoA` with the requested driver and budget, skipping the method's preliminary engine
+search. On give-up or an RPC failure, the original goal remains in the REPL.
 
 > **The case is selected by `name`, via the `"test.<name>"` driver string the runner sends — NOT by
 > the `declare [[AoA_driver=…]]` inside the `.thy`.** Existing fixtures carry stale/mismatched
