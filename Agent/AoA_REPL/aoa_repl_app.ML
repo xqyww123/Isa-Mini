@@ -50,15 +50,18 @@ fun AoA_REPL_App (cin, cout, toplevel) =
                                     of SOME v => Config.put MiniLang_Agent_AoA.AoA_interactive_retrieval v ctxt
                                      | NONE => ctxt
                         val start_time = Timing.start ()
-                        fun cost_tuple ({input, cache_write, cache_read, output,
+                        fun cost_tuple_with counts ({input, cache_write, cache_read, output,
                                          cost, tool_calls, isabelle_time, model_time,
-                                         quota_wait_time} : MiniLang_Agent_AoA.agent_cost) =
-                            (input, cache_write, cache_read, output, cost, tool_calls, isabelle_time, model_time, quota_wait_time)
+                                         quota_wait_time, ...} : MiniLang_Agent_AoA.agent_cost) =
+                            (input, cache_write, cache_read, output, cost, tool_calls,
+                             isabelle_time, model_time, quota_wait_time, counts)
+                        fun cost_tuple c = cost_tuple_with (#request_counts c) c
                         val pack_result =
                               packTuple5 (packString, packInt, packInt,
                                           packOption packString,
-                                          packTuple9 (packInt, packInt, packInt, packInt,
-                                                      packReal, packInt, packReal, packReal, packReal))
+                                          packTuple10 (packInt, packInt, packInt, packInt,
+                                                       packReal, packInt, packReal, packReal, packReal,
+                                                       packTuple4 (packInt, packInt, packInt, packInt)))
                      in \<^try>\<open>
                         let val (minilang_cfg, budget) = cfg
                             val (products, seq) = MiniLang_Agent_AoA.run_AoA
@@ -75,8 +78,8 @@ fun AoA_REPL_App (cin, cout, toplevel) =
                                exceptions (§2.5): the mode is hard-wired Sync here, so
                                `products` is a fulfilled Future.value and the join is
                                free — and the cost tuple must go back to the REPL
-                               client, which reads the nine numbers by index.  On a
-                               level-0 hit all nine are zero: the agent never ran. *)
+                               client. Keep the first nine indices stable. On a
+                               level-0 hit all counts are zero. *)
                             val (_, aoa_cost, _, _) = Future.join products
                             val time = Timing.result start_time
                          in REPL_Server.output cout pack_result
@@ -104,7 +107,7 @@ fun AoA_REPL_App (cin, cout, toplevel) =
                                      Time.toMilliseconds (#elapsed time),
                                      Time.toMilliseconds (#cpu time),
                                      SOME message,
-                                     cost_tuple MiniLang_Agent_AoA.zero_cost
+                                     cost_tuple_with (~1, ~1, ~1, ~1) MiniLang_Agent_AoA.zero_cost
                                    )
                               ; BinIO.StreamIO.flushOut cout
                               ; sequent

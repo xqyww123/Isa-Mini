@@ -44,8 +44,8 @@ Sources:
   convention.
 - `Usage.cost(rates)` — the §4 partition sum at one price tier; `Usage()` and
   `+` build tallies and keep the invariant.
-- `LMDriver._accumulate_usage(usage)` — the single funnel into the counters;
-  touches token counters only, never `total_cost_usd`.
+- `LMDriver._accumulate_usage(usage)` adds to the token counters and records
+  one usage entry. It leaves `total_cost_usd` unchanged.
 - Where each driver normalizes:
   - `driver_anthropic.py` (`AnthropicProvider.chat`) → `from_uncached`
   - `driver_openai_api.py` (`_responses_usage`; `OpenAIChatProvider.chat`) → `from_inclusive`
@@ -77,6 +77,30 @@ Sources:
     history). An attempt that ends without the answer completes normally and
     also records that part, which that session records as well if its own turn
     later completes.
+
+### Request counts per attempt
+
+The shared `Runtime` counts events across the main session, workers, interaction
+forks and compaction. Merging a worker's cost leaves these counters unchanged.
+
+| Field | Event counted |
+|---|---|
+| `api_requests` | AoA calls an SDK generation method, including a submission that fails or is cancelled. |
+| `api_retries` | A further submission within the same `_retry_transient` call, including background resubmission and provider retries. |
+| `api_responses` | `_checked_chat` receives a `ProviderResponse`, even if sample validation then rejects it. |
+| `usage_records` | `_accumulate_usage` accepts one usage record, including a zero placeholder or CLI aggregate. |
+
+OpenAI Chat and Responses, Anthropic Messages and Gemini count submissions.
+Preflight checks, polling, tools, retrieval and cancelled waits add none.
+Re-entering the retry loop after quota waits, context restarts or follow-up
+prompts starts a new round. SDK-internal HTTP retries, server receipts and
+billable events cannot be inferred from these counts.
+
+The `IsaMini.request_counts` callback reports the four counts in table order.
+The REPL app appends them as one tuple after the original nine cost fields.
+The evaluator stores them in `attempts[].cost`. A missing cost or `-1` means
+unknown. ClaudeCode, Codex CLI and runs using any uninstrumented provider
+report only usage records. Tests and proof-store hits report four zeros.
 
 ## 4. Pricing & cost formula
 

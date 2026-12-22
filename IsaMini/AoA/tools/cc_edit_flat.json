@@ -468,7 +468,7 @@
           },
           {
             "title": "Branch",
-            "description": "split the proof goal into cases",
+            "description": "Split the proof goal into two or more jointly exhaustive cases of your choice. Provide the proofs of individual cases whenever possible.",
             "properties": {
               "operation": {
                 "const": "Branch",
@@ -484,7 +484,7 @@
                   "properties": {
                     "name": {
                       "type": "string",
-                      "description": "binding name for this case"
+                      "description": "Name of the assumption introduced in this case, available as a fact within its proof."
                     },
                     "statement": {
                       "title": "ShortStatement",
@@ -596,7 +596,8 @@
                           ],
                           "type": "object"
                         }
-                      ]
+                      ],
+                      "description": "Prove the original goal under this case's assumption."
                     }
                   },
                   "required": [
@@ -604,7 +605,103 @@
                     "statement"
                   ]
                 },
-                "type": "array"
+                "type": "array",
+                "minItems": 2
+              },
+              "exhaustiveness_proof": {
+                "anyOf": [
+                  {
+                    "const": "GivenLater"
+                  },
+                  {
+                    "title": "Obvious",
+                    "description": "the goal holds trivially. Caution: this operation barely unfolds definitions unless you supply them in `facts`. This operation is SLOW!",
+                    "properties": {
+                      "operation": {
+                        "const": "Obvious",
+                        "type": "string"
+                      },
+                      "facts": {
+                        "description": "helpful facts for proving the goal",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "title": "FactByName",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "description": "the exact name of the fact in Isabelle/HOL"
+                                },
+                                "instantiations": {
+                                  "description": "optional instantiations for ∀-quantified or schematic variables",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "value": {
+                                        "type": "string",
+                                        "description": "an Isabelle term to substitute, with all literal numbers annotated with their types"
+                                      }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "value"
+                                    ]
+                                  },
+                                  "type": "array"
+                                },
+                                "discharge_premises": {
+                                  "description": "optional list of facts to discharge the premises of this rule left-to-right; use null to skip a premise position",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "type": "array"
+                                },
+                                "flip": {
+                                  "type": "boolean",
+                                  "description": "if true, reverses an equation (swaps LHS and RHS) so the simplifier rewrites in the opposite direction"
+                                }
+                              },
+                              "required": [
+                                "name"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "title": "FactByProposition",
+                              "properties": {
+                                "proposition": {
+                                  "description": "an Isabelle proposition with all literal numbers annotated with their types, to be proven in time",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "proposition"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "operation",
+                      "facts"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Prove that the cases cover all possibilities. Default: Obvious."
               }
             },
             "required": [
@@ -630,11 +727,8 @@
                 "type": "string"
               },
               "rule": {
-                "description": "case-split rule to apply. Omit (or set to \"default\") for auto-pick. Use FactByName when you know the rule's exact name; use FactByDescription to let the system retrieve matching rules.",
+                "description": "Case-split rule. Omit for auto-pick.",
                 "anyOf": [
-                  {
-                    "const": "default"
-                  },
                   {
                     "title": "FactByName",
                     "properties": {
@@ -699,13 +793,12 @@
                     ],
                     "type": "object"
                   }
-                ],
-                "default": "default"
+                ]
               },
               "simplify": {
                 "type": "boolean",
                 "default": true,
-                "description": "automatically simplify each case's goal using the obtained case premises"
+                "description": "Whether to simplify each case using its premises. Default: true."
               },
               "proofs": {
                 "type": "array",
@@ -722,6 +815,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "premise_name": {
+                      "type": "string",
+                      "description": "binding for the case premises"
                     },
                     "body": {
                       "anyOf": [
@@ -848,11 +945,8 @@
                 "type": "string"
               },
               "rule": {
-                "description": "induction rule to apply. Omit (or set to \"default\") for auto-pick. Use FactByName when you know the rule's exact name; use FactByDescription to let the system retrieve matching rules by an English description (e.g. \"descending induction from k\").",
+                "description": "Induction rule. Omit for auto-pick.",
                 "anyOf": [
-                  {
-                    "const": "default"
-                  },
                   {
                     "title": "FactByName",
                     "properties": {
@@ -917,8 +1011,7 @@
                     ],
                     "type": "object"
                   }
-                ],
-                "default": "default"
+                ]
               },
               "variables": {
                 "description": "for each variable in the context, indicate whether it is fixed or generalized (universally quantified) across the induction",
@@ -1001,11 +1094,128 @@
               "simplify": {
                 "type": "boolean",
                 "default": true,
-                "description": "automatically simplify each case's goal using the obtained case premises"
+                "description": "Whether to simplify each case using its premises. Default: true."
               },
               "proofs": {
-                "const": "GivenLater",
-                "description": "Wait for the proof system to return the actual proof states before writing proofs."
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_name": {
+                      "type": "string"
+                    },
+                    "case_variables": {
+                      "description": "names for the variables bound by this case. Omit to use default names",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "premise_name": {
+                      "type": "string",
+                      "description": "binding for the case premises"
+                    },
+                    "body": {
+                      "anyOf": [
+                        {
+                          "const": "GivenLater"
+                        },
+                        {
+                          "title": "Obvious",
+                          "description": "the goal holds trivially. Caution: this operation barely unfolds definitions unless you supply them in `facts`. This operation is SLOW!",
+                          "properties": {
+                            "operation": {
+                              "const": "Obvious",
+                              "type": "string"
+                            },
+                            "facts": {
+                              "description": "helpful facts for proving the goal",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "title": "FactByName",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "description": "the exact name of the fact in Isabelle/HOL"
+                                      },
+                                      "instantiations": {
+                                        "description": "optional instantiations for ∀-quantified or schematic variables",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            },
+                                            "value": {
+                                              "type": "string",
+                                              "description": "an Isabelle term to substitute, with all literal numbers annotated with their types"
+                                            }
+                                          },
+                                          "required": [
+                                            "name",
+                                            "value"
+                                          ]
+                                        },
+                                        "type": "array"
+                                      },
+                                      "discharge_premises": {
+                                        "description": "optional list of facts to discharge the premises of this rule left-to-right; use null to skip a premise position",
+                                        "items": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "type": "array"
+                                      },
+                                      "flip": {
+                                        "type": "boolean",
+                                        "description": "if true, reverses an equation (swaps LHS and RHS) so the simplifier rewrites in the opposite direction"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "title": "FactByProposition",
+                                    "properties": {
+                                      "proposition": {
+                                        "description": "an Isabelle proposition with all literal numbers annotated with their types, to be proven in time",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "proposition"
+                                    ],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "operation",
+                            "facts"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "case_name",
+                    "body"
+                  ]
+                }
               }
             },
             "required": [

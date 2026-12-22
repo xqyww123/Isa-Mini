@@ -22,6 +22,8 @@ from .driver_api import (
 class AnthropicProvider(Provider):
     """Provider for Anthropic Claude models via the Messages API."""
 
+    counts_requests = True
+
     _CONTEXT_WINDOWS: dict[str, int] = {
         "claude-opus-4-6": 1_048_576,
         "claude-sonnet-4-6": 1_048_576,
@@ -94,6 +96,7 @@ class AnthropicProvider(Provider):
             params["output_config"] = {"effort": self._thinking_effort}
 
         try:
+            self._record_request()
             raw_stream = await self._client.messages.create(
                     **params,
                     stream=True,

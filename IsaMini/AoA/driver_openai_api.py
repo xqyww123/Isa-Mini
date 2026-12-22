@@ -89,7 +89,7 @@ def _strictify_schema(schema: dict, *, nullify: bool = True) -> dict:
             alts = prop["anyOf"]
             if not any(a == {"type": "null"} for a in alts):
                 alts.append({"type": "null"})
-        elif "$ref" in prop or "const" in prop:
+        elif "$ref" in prop or "const" in prop or "enum" in prop:
             props[name] = {"anyOf": [prop, {"type": "null"}]}
         elif "type" in prop:
             t = prop["type"]
@@ -109,13 +109,12 @@ def _flatten_edit_schema_deepseek(raw: dict) -> dict:
     path that silently drops the schema from the prompt (the model then
     hallucinates field names).
     So we fully inline (no ``$ref``) and additionally:
-      - remove every field named ``proof``/``proofs`` (no inline sub-proofs;
+      - remove ``proof``, ``proofs`` and ``exhaustiveness_proof`` (no inline sub-proofs;
         the agent builds the tree incrementally — a bodiless op auto-opens a
         fillable child, so absent==open-block on the parser side).  A plugin's
         sub-proof field is named ``proof`` or ``proofs`` by convention, and no
         other field is (docs/USER_OPERATIONS.md section 4.1), so it leaves here
-        too; a field named ``simplify`` gets " Most cases: true." appended to
-        its description;
+        too. For ``simplify``, retain a hint when no default is documented.
       - collapse the self-recursive ``FactByName.discharge`` to plain name
         strings (``null`` kept for skip-a-premise; DeepSeek strict accepts null);
       - ``const`` (string) -> single-value ``enum`` (strict has no string const);
@@ -127,7 +126,15 @@ def _flatten_edit_schema_deepseek(raw: dict) -> dict:
     import copy
     raw = copy.deepcopy(raw)
     defs = raw.pop("$defs", {})
-    _PROOF_KEYS = {"proof", "proofs"}          # field names
+    # Strict mode requires every field. Use null to request auto-pick when
+    # the public schema expresses it by omitting the rule.
+    for operation in ("CaseSplit", "Induction"):
+        rule = defs.get(operation, {}).get("properties", {}).get("rule")
+        if rule is not None:
+            rule["anyOf"].append({"type": "null"})
+            rule["description"] = rule["description"].replace(
+                "Omit for auto-pick.", "Use null for auto-pick.")
+    _PROOF_KEYS = {"proof", "proofs", "exhaustiveness_proof"}
     _DROP_KEYS = {"minItems", "maxItems", "default"}   # schema keywords
     _flat_fbn: dict | None = None
 
@@ -149,7 +156,8 @@ def _flatten_edit_schema_deepseek(raw: dict) -> dict:
             if name in _PROOF_KEYS:
                 continue
             rv = _resolve(sub)
-            if name == "simplify" and isinstance(rv, dict) and rv.get("description"):
+            if (name == "simplify" and isinstance(rv, dict) and rv.get("description")
+                    and "Default: true." not in rv["description"]):
                 rv["description"] = rv["description"].rstrip() + " Most cases: true."
             out[name] = rv
         return out
@@ -186,6 +194,8 @@ def _flatten_edit_schema_deepseek(raw: dict) -> dict:
 
 class OpenAIBase(Provider):
     """Shared config for OpenAI-family providers."""
+
+    counts_requests = True
 
     _CONTEXT_WINDOWS: dict[str, int] = {
         "gpt-5.5-pro": 1_050_000,
@@ -432,6 +442,7 @@ class OpenAIChatProvider(OpenAIBase):
 
         try:
             if self._use_stream:
+                self._record_request()
                 stream = await self._client.chat.completions.create(
                     **params, stream=True,
                     stream_options={"include_usage": True})
@@ -441,6 +452,7 @@ class OpenAIChatProvider(OpenAIBase):
                 # Non-streaming: the server assembles the whole completion (incl.
                 # tool_calls) and returns it in one shot. Used where the backend's
                 # streaming tool-call parsing is broken (K2 vLLM).
+                self._record_request()
                 resp = await self._client.chat.completions.create(**params)
                 stream_usage = resp.usage
                 msg = resp.choices[0].message
@@ -698,6 +710,7 @@ class OpenAIResponsesProvider(OpenAIBase):
                 raise _TransientError("chat() retry budget exhausted (1 hour)")
             t0 = time()
             try:
+                self._record_request()
                 stream = await self._client.responses.create(**params, stream=True)
             except (openai.BadRequestError, openai.NotFoundError) as e:
                 if params.get("previous_response_id") is not None:
@@ -735,15 +748,15 @@ class OpenAIResponsesProvider(OpenAIBase):
                           f"(attempt {attempt}, retry in {wait:.0f}s): {e}")
                 await asyncio.sleep(wait)
                 continue
-            attempt = 0
 
+            completed_event = None
             try:
                 async with asyncio.timeout(_MAX_STREAM_TIME):
                     ws_run = 0  # consecutive whitespace-only output chars
                     done_items = []  # reset per streaming attempt
                     async for event in stream:
                         if event.type == "response.completed":
-                            response = event.response
+                            completed_event = event
                             break
                         elif event.type == "response.output_item.done":
                             _it = getattr(event, "item", None)
@@ -759,13 +772,6 @@ class OpenAIResponsesProvider(OpenAIBase):
                                 ws_run += len(d)
                                 if ws_run > _MAX_WS_RUN:
                                     raise _WhitespaceRunaway(ws_run)
-                    else:
-                        attempt += 1
-                        wait = min(2 ** attempt, _BACKOFF_CAP)
-                        self._log(f"stream ended without response.completed "
-                                  f"(attempt {attempt}, retry in {wait:.0f}s)")
-                        await asyncio.sleep(wait)
-                        continue
             except _WhitespaceRunaway as e:
                 attempt += 1
                 wait = min(2 ** attempt, _BACKOFF_CAP)
@@ -810,6 +816,15 @@ class OpenAIResponsesProvider(OpenAIBase):
                               f"attempt {attempt}, retry in {wait:.0f}s): {e}")
                     await asyncio.sleep(wait)
                     continue
+            else:
+                if completed_event is None:
+                    attempt += 1
+                    wait = min(2 ** attempt, _BACKOFF_CAP)
+                    self._log(f"stream ended without response.completed "
+                              f"(attempt {attempt}, retry in {wait:.0f}s)")
+                    await asyncio.sleep(wait)
+                    continue
+                response = completed_event.response
             finally:
                 await stream.close()
             break
@@ -860,6 +875,7 @@ class OpenAIResponsesProvider(OpenAIBase):
 
         while True:
             try:
+                self._record_request()
                 resp = await self._client.responses.create(**params, background=True)
                 break
             except openai.RateLimitError as e:
@@ -1289,6 +1305,11 @@ class DeepSeekProvider(OpenAIChatProvider):
 
     def _strict_schema(self, name: str, schema: dict) -> dict:
         if name == "edit":
+            # This provider requires every field and has no nullable fallback.
+            # A singleton list represents one edit without dummy arguments.
+            if "edits" in schema["properties"]:
+                schema = {**schema, "properties": {"edits": schema["properties"]["edits"]},
+                          "required": ["edits"]}
             return _flatten_edit_schema_deepseek(schema)
         return schema
 

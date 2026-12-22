@@ -8,6 +8,7 @@ endpoint via the Provider abstraction.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -15,15 +16,15 @@ import random
 import shutil
 import tempfile
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from .model import *
 from .language_model_driver import (
     LMDriver, _TransientError, _CorruptedSampleError, _QuotaError, Usage)
 
-from .mcp_http_server import ToolExecutor
+from .mcp_http_server import ToolExecutor, with_refresh_status
 from .helper import MyIO
 
 
@@ -77,12 +78,29 @@ Msg = SystemMsg | UserMsg | AssistantMsg | ToolResultMsg
 # Provider ABC
 # ============================================================================
 
+_request_round: contextvars.ContextVar[tuple[Runtime, int] | None] = (
+    contextvars.ContextVar("aoa_request_round", default=None))
+
+
 class Provider(ABC):
     """Format-agnostic LLM provider interface.
 
     Each provider converts ``list[Msg]`` to its native format inside
     ``chat()``.  The driver never inspects message internals.
     """
+
+    counts_requests = False
+
+    @staticmethod
+    def _record_request() -> None:
+        """Call immediately before each SDK generation submission, including retries."""
+        current = _request_round.get()
+        if current is not None:
+            runtime, submitted = current
+            runtime.api_requests += 1
+            if submitted:
+                runtime.api_retries += 1
+            _request_round.set((runtime, submitted + 1))
 
     # Logging hook for a provider's internal retry loop (Layer 2). The driver injects
     # its ``warn_AoA_opr`` here so transient-error handling is logged;
@@ -179,6 +197,10 @@ What to do next based on current progress.
 ```"""
 
 
+class _ModelBudgetExpired(Exception):
+    """The current session's budget ended a model turn and settled quit_info."""
+
+
 class _CompactionFailed(Exception):
     """The compaction summary request failed; ``cause`` carries the real
     error. Purely local control flow: raised by ``_compact`` and caught by
@@ -221,6 +243,8 @@ class APIDriver(LMDriver):
                  parent: 'APIDriver | None' = None, **kwargs):
         super().__init__(*args, parent=parent, **kwargs)
         self._provider = provider
+        if not getattr(provider, "counts_requests", False):
+            self.runtime.api_counts_known = False
         # Route the provider's internal-retry logging (Layer 2) to this
         # driver's warning log so transient errors are recorded; a sub-session
         # sharing its parent's provider leaves the parent's routing in place.
@@ -266,7 +290,7 @@ class APIDriver(LMDriver):
 
     async def initialize(self, root: Root):
         await super().initialize(root)
-        self._executor = ToolExecutor(self)
+        self._executor = ToolExecutor(self, count_on_dispatch=True)
         # Seed proof.yaml. `refresh_YAML` -> `print_proof_scope`, which renders
         # the full `root` for a major (non-worker) and the scoped view for a
         # worker — so a single call covers both. Interaction forks are neither
@@ -409,6 +433,14 @@ class APIDriver(LMDriver):
                     f"corrupted sample: lone surrogate in {field} "
                     f"at position {i} ({shape})") from e
 
+    async def _request_with_retries(
+            self, chat: Callable[[], Awaitable[ProviderResponse]]) -> ProviderResponse:
+        token = _request_round.set((self.runtime, 0))
+        try:
+            return await self._retry_transient(chat)
+        finally:
+            _request_round.reset(token)
+
     async def _checked_chat(self, provider: Provider, messages: list[Msg],
                             tools: list[dict], **kwargs) -> ProviderResponse:
         """``Provider.chat`` behind entry validation — every chat seam that
@@ -416,7 +448,10 @@ class APIDriver(LMDriver):
         on the session that should own the ``CORRUPTED_SAMPLE`` meta (the
         fork, not the parent); *provider* is only the transport and may
         differ from that session's own (``_fork_provider``)."""
+        if not getattr(provider, "counts_requests", False):
+            self.runtime.api_counts_known = False
         response = await provider.chat(messages, tools, **kwargs)
+        self.runtime.api_responses += 1
         self._validate_sample(response)
         return response
 
@@ -463,6 +498,45 @@ class APIDriver(LMDriver):
         elapsed = self.elapsed_working_time()
         return None if elapsed is None else self.timeout_seconds - elapsed
 
+    @contextlib.asynccontextmanager
+    async def _model_deadline(self, *, summary: bool = False):
+        """Cap a request including retries. Any session can pause the shared clock."""
+        loop = asyncio.get_running_loop()
+        timer = asyncio.timeout(None)
+
+        def schedule(left: float | None):
+            if left is None or (left > 0 and self.runtime._exempt_depth):
+                timer.reschedule(None)
+            else:
+                timer.reschedule(loop.time() + left)
+
+        def reschedule():
+            if not timer.expired():
+                schedule(self._budget_left())
+
+        left = self._budget_left()
+        exhausted = left is not None and left <= 0
+        try:
+            if exhausted:
+                # A synchronous provider may never yield to a scheduled timeout.
+                raise TimeoutError
+            async with timer:
+                schedule(left)
+                self.runtime._budget_timers.add(reschedule)
+                try:
+                    yield
+                finally:
+                    self.runtime._budget_timers.remove(reschedule)
+        except TimeoutError:
+            # Summary failures keep their own restart path. A provider's timeout
+            # must not be mistaken for exhaustion of our timer.
+            if summary or not (exhausted or timer.expired()):
+                raise
+            if not self.check_budget():
+                self.settle_quit(ResourceExhausted(
+                    detail="model turn exceeded the remaining time budget"))
+            raise _ModelBudgetExpired
+
     async def _restart_after(self, e: BaseException) -> None:
         """Charge one retry; restart the context unless max_retries (or another
         budget dimension) ended the session instead. Postcondition either way:
@@ -489,19 +563,17 @@ class APIDriver(LMDriver):
 
         while True:
             while not self._interrupted:
+                # Only the fresh tail changes. Retries reuse the same snapshot,
+                # and a stored response can keep its entire sent prefix.
+                tail = self._messages[-1]
+                if isinstance(tail, (UserMsg, ToolResultMsg)):
+                    self._messages[-1] = replace(tail, content=with_refresh_status(self, tail.content))
                 msgs_to_send = self._unsent_messages()
 
                 self._model_time_start = time()
-                # Cap this model turn (INCLUDING transient retries) at the
-                # remaining wall-clock budget. check_budget() only runs AFTER a
-                # turn, so without this a single slow/stalled chat could
-                # overshoot the deadline by up to max_stream_time (~1800s). The outer
-                # asyncio.timeout injects CancelledError (NOT the TimeoutError
-                # that chat() maps to a retriable stall), so it propagates out
-                # of _retry_transient and surfaces here as TimeoutError.
                 try:
-                    async with asyncio.timeout(self._budget_left()):
-                        response = await self._retry_transient(
+                    async with self._model_deadline():
+                        response = await self._request_with_retries(
                             lambda: self._checked_chat(
                                 self._provider, msgs_to_send, self._tools,
                                 previous_response_id=self._last_response_id))
@@ -511,15 +583,7 @@ class APIDriver(LMDriver):
                     # exception escape. Terminal ⇒ the outer loop breaks.
                     self.settle_quit(ResourceUnavailable(detail=str(e)))
                     break
-                except TimeoutError:
-                    # Wall-clock budget ran out mid model turn. check_budget()
-                    # now sees elapsed >= timeout_seconds and sets
-                    # quit_info=ResourceExhausted (and logs); the explicit
-                    # fallback covers any scheduling/clock-skew corner where it
-                    # reads just under. Terminal ⇒ the outer loop breaks.
-                    if not self.check_budget():
-                        self.settle_quit(ResourceExhausted(
-                            detail="model turn exceeded the remaining time budget"))
+                except _ModelBudgetExpired:
                     break
                 except (_CorruptedSampleError, UnicodeEncodeError) as e:
                     # The merged arm. Two legs: a corrupted sample survived
@@ -624,17 +688,16 @@ class APIDriver(LMDriver):
 
         if queries:
             query_results = await asyncio.gather(
-                *[self._executor.execute(tc.name, args) for tc, args in queries])
+                *[self._executor.execute(tc.name, args, provider_id=tc.id) for tc, args in queries])
             results.extend(zip([tc for tc, _ in queries], query_results))
 
         for tc, args in others:
-            self._model_time_start = None
-            r = await self._executor.execute(tc.name, args)
-            results.append((tc, r))
             if self._interrupted:
                 break
+            self._model_time_start = None
+            r = await self._executor.execute(tc.name, args, provider_id=tc.id)
+            results.append((tc, r))
 
-        self.total_tool_calls += len(results)
         return results
 
     # ------------------------------------------------------------------
@@ -689,8 +752,8 @@ class APIDriver(LMDriver):
         # The guarded region is exactly the summary request: everything before
         # (memorize hook, recent-window search) and after propagates as usual.
         try:
-            async with asyncio.timeout(self._budget_left()):
-                summary_resp = await self._retry_transient(
+            async with self._model_deadline(summary=True):
+                summary_resp = await self._request_with_retries(
                     lambda: self._checked_chat(self._provider, request, []))
         except _QuotaError:
             raise  # _with_retry's 20-minute wait, as on the main turn
@@ -811,7 +874,7 @@ class APIDriver(LMDriver):
               # ClaudeCode driver, whose fork loop is likewise an
               # answer-or-interrupt `while True`.
               while True:
-                if fork._interrupted:
+                if fork._interrupted or fork.check_budget():
                     break
 
                 fork_msgs_to_send = fork._unsent_messages()
@@ -820,11 +883,12 @@ class APIDriver(LMDriver):
                 _fork_allowed = list(fork.fork_pending.interaction.fork_allowed_tools)
 
                 fork._model_time_start = time()
-                resp = await self._retry_transient(
-                    lambda: fork._checked_chat(
-                        fork_provider, fork_msgs_to_send, fork._tools,
-                        previous_response_id=fork._last_response_id,
-                        allowed_tools=_fork_allowed))
+                async with fork._model_deadline():
+                    resp = await self._request_with_retries(
+                        lambda: fork._checked_chat(
+                            fork_provider, fork_msgs_to_send, fork._tools,
+                            previous_response_id=fork._last_response_id,
+                            allowed_tools=_fork_allowed))
 
                 self._accumulate_usage(fork._turn_usage(resp.usage))
 
@@ -840,12 +904,14 @@ class APIDriver(LMDriver):
                     # call runs, _messages[-1] is the AssistantMsg that issued it, so a
                     # fork launched from that call answers every pending call.
                     results: list[Msg] = []
+                    assert fork._executor is not None
                     for tc in resp.tool_calls:
+                        if fork._interrupted or fork.fork_pending.answer.done():
+                            break
                         args = json.loads(tc.arguments)
-                        result, _is_error = await fork._executor.execute(tc.name, args)
+                        result, _is_error = await fork._executor.execute(tc.name, args, provider_id=tc.id)
                         results.append(
                             ToolResultMsg(call_id=tc.id, name=tc.name, content=result))
-                        fork.total_tool_calls += 1
                     fork._messages.extend(results)
 
                 assert fork.fork_pending is not None
@@ -878,7 +944,10 @@ class APIDriver(LMDriver):
                 if fork.check_budget():
                     break
                 self.warn_AoA_opr(f"{tag} Transient API error, retrying in 2s: {e}")
-                await asyncio.sleep(2)
+                async with fork._model_deadline():
+                    await asyncio.sleep(2)
+        except _ModelBudgetExpired:
+            pass  # quit_info settled the answer. Re-raise via answer.result() below.
         finally:
             # The fork's own tokens were charged to this session as they ran; its
             # counters hold its own times and what the forks it launched used.

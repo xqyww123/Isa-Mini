@@ -208,6 +208,7 @@ async def _test_branch(root: Root, file: MyIO):
     root.print(0, file)
     await root.fill("1", [Branch.gen_single({
         "thought": "I don't know",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "in case x is positive", "isabelle": "x > 0", "name": "pos"}},
             {"statement": {"english": "in case x is negative", "isabelle": "x < 0", "name": "neg"}},
@@ -644,6 +645,7 @@ async def _test_insert_before_subgoal_rejected(root: Root, file: MyIO):
     legit fill INTO a goal body (self = GoalNode) must still succeed."""
     await root.fill("1", [Branch.gen_single({
         "thought": "trichotomy",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "x positive", "isabelle": "x > 0", "name": "pos"}},
             {"statement": {"english": "x negative", "isabelle": "x < 0", "name": "neg"}},
@@ -693,6 +695,7 @@ async def _test_amend_subgoal_rejected(root: Root, file: MyIO):
     1.0.1…; named ids like `1.True` are CaseSplit-only (see Branch1.yml)."""
     await root.fill("1", [Branch.gen_single({
         "thought": "trichotomy",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "x positive", "isabelle": "x > 0", "name": "pos"}},
             {"statement": {"english": "x negative", "isabelle": "x < 0", "name": "neg"}},
@@ -854,6 +857,7 @@ async def _test_delete_structural_rejected(root: Root, file: MyIO):
 
     await root.fill("1", [Branch.gen_single({
         "thought": "trichotomy",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "x positive", "isabelle": "x > 0", "name": "pos"}},
             {"statement": {"english": "x negative", "isabelle": "x < 0", "name": "neg"}},
@@ -893,6 +897,7 @@ async def _test_done_goal_hides_premises(root: Root, file: MyIO):
     then call quickview — done goals should NOT show premises."""
     await root.fill("1", [Branch.gen_single({
         "thought": "case split on sign of x",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "x is positive", "isabelle": "x > 0", "name": "pos"}},
             {"statement": {"english": "x is negative", "isabelle": "x < 0", "name": "neg"}},
@@ -2413,14 +2418,7 @@ async def _test_Query_BundleRuleKind(root: Root, file: MyIO):
 
 @model_test("QueryLocalScore_PatternOnly", "Test_QueryLocalScore_PatternOnly.thy", 9)
 async def _test_QueryLocalScore_PatternOnly(root: Root, file: MyIO):
-    """Documents (and guards) current behavior: the pattern-only path (query=None)
-    does NOT surface a posed proof-local `Have` fact -> 0 results. Pattern-only's
-    candidates come solely from entities_of, whose static-fact enumeration does
-    not include a posed-but-unproven Have (it is tracked in Minilang's
-    contextual_thms, not yet note_thmss'd into Proof_Context.facts_of), and the
-    pattern-only path has no contextual_thms force-add. Contrast with
-    QueryLocalScore_KNN, where the ContextExtended force-add surfaces it at 0.500.
-    If pattern-only is later given a local-fact force-add, this golden flags it."""
+    """Pattern-only enumeration itself finds the local Have at its default score."""
     from Isabelle_RPC_Host.universal_key import EntityKind
 
     await root.fill("1", [Have.gen_single({
@@ -2440,13 +2438,9 @@ async def _test_QueryLocalScore_PatternOnly(root: Root, file: MyIO):
 
 @model_test("QueryLocalScore_KNN", "Test_QueryLocalScore_KNN.thy", 9)
 async def _test_QueryLocalScore_KNN(root: Root, file: MyIO):
-    """Same as QueryLocalScore_PatternOnly but via the semantic KNN path (a query
-    string, so store.lookup runs). The proof-local `Have` fact has no embedding
-    vector, so the merge assigns it the provider default_local_score (0.500): the
-    query is embedded but no candidate has a vector, so the score is deterministic
-    and independent of the embedding DB. name_contains pins the candidate set to
-    the local fact. Verifies the lookup() merge + is_local path (ML uncached flag
-    -> entities_of is_local_map -> _default_score)."""
+    """Check the supplemental facts directly, then merge them with enumeration
+    through lookup with vector ranking disabled."""
+    from unittest.mock import patch
     from Isabelle_RPC_Host.universal_key import EntityKind
 
     await root.fill("1", [Have.gen_single({
@@ -2457,8 +2451,35 @@ async def _test_QueryLocalScore_KNN(root: Root, file: MyIO):
     })])
 
     ml = root.session.retrieval_state()
-    results, warnings = await ml.semantic_knn(
-        "x squared is non-negative", 5, [EntityKind.THEOREM], name_contains=["uniqLocalLemmaZZ"])
+    conn = ml.connection
+    entries = await conn.callback("IsaMini.contextual_thms", ml.name)
+    expected = [e for e in entries if e[1] == "uniqLocalLemmaZZ"]
+    assert len(expected) == 1, entries
+    exclude = await excluded_theory_names(conn)
+    names = ["UnIq", "LeMmAzZ"]
+    for terms, types, theories, substrings, want in [
+        ([], [], [], names, expected),
+        ([], [], [], [*names, "absent"], []),
+        (["_ * _"], [], [], names, expected),
+        (["Suc _"], [], [], names, []),
+        ([], ["int"], [], names, expected),
+        ([], ["nat"], [], names, []),
+        ([], [], ["hOl"], names, expected),
+        ([], [], ["Absent_Theory_XYZ"], names, []),
+    ]:
+        filters = (exclude, terms, types, theories, substrings)
+        got = await conn.callback("IsaMini.filtered_contextual_thms", (ml.name, filters))
+        assert got == want, (filters, got, want)
+
+    store = await conn.semantic_vector_store()
+    with patch.object(store, "topk", return_value=[]), patch.object(store, "_get_reranker", return_value=None):
+        kinds = [EntityKind.THEOREM]
+        bad = ["1 2 3 ??? bad syntax"]
+        _, baseline = await ml.semantic_knn(None, 5, kinds, term_patterns=bad, name_contains=names)
+        _, notices = await ml.semantic_knn("square", 5, kinds, term_patterns=bad, name_contains=names)
+        assert baseline and notices == baseline
+        results, warnings = await ml.semantic_knn(
+            "x squared is non-negative", 5, kinds, name_contains=["uniqLocalLemmaZZ"])
     file.write(f"knn 'x squared is non-negative' name_contains=[uniqLocalLemmaZZ]: {len(results)} results, warnings={warnings}\n")
     for r in results:
         file.write(f"  {r.score:.3f} {r.entity.kind.label} {r.entity.short_name.unicode}\n")
@@ -5447,47 +5468,15 @@ async def _test_intro_split_conj(root: Root, file: MyIO):
     file.write(f"Unfinished nodes: {len(unfinished)}\n")
 
 
-@model_test("MetaConjFromMultiShows", "Test_MetaConjFromMultiShows.thy", 27)
+@model_test("MetaConjFromMultiShows", "Test_MetaConjFromMultiShows.thy", 11)
 async def _test_meta_conj_from_multi_shows(root: Root, file: MyIO):
-    """Reproduce the 'meta conjunction' obstacle (mbzuai log e9912b2bf_8 =
-    avl_AVL_front_nodeqtvc).
-
-    A theorem with multiple `shows "A" and "B"` clauses (one per why3 VC) is
-    bundled by Isar into a single goal that is a Pure meta-conjunction
-    `A &&& B`, NOT a HOL `A ∧ B`. The Minilang goal printer atomizes `&&&` to
-    `∧` for display, so the goal below PRINTS as `P ∧ Q` — yet SplitConjs (and
-    every other object-level conjunction op) fails on it, because
-    `is_conj_goal` (proof.ML) only recognizes `HOL.conj`, not
-    `Pure.conjunction`.
-
-    The contradiction captured in the golden — goal displayed as `P ∧ Q` while
-    SplitConjs reports "the leading goal is not a conjunction" — IS the bug.
-    The real proof obligation `A &&& B` is only closeable via the meta-level
-    rule `Pure.conjunctionI`, which the agent has no first-class operation for.
-    """
-    print_header("Initial State (goal displays with HOL ∧, but is Pure &&&)", file)
+    """The REPL must split Pure conjunctions before the agent sees the goal."""
+    assert root.num_goals == 2
+    print_header("Initial State", file)
     root.print(0, file)
     print_header("Overview", file)
     root.quickview(0, file)
-
-    # The natural first move on a goal that LOOKS like `P ∧ Q`: split it.
-    # On the real `&&&` goal this fails with
-    #   "SPLIT_CONJS: the leading goal is not a conjunction".
-    root.session.age += 1
-    try:
-        await root.fill("1", [SplitConjs.gen_single({
-            "thought": "Goal looks like P ∧ Q, split it into two subgoals",
-        })])
-    except Exception as e:
-        file.write(f"SplitConjs raised: {type(e).__name__}: {e}\n")
-    print_header("After SplitConjs (expected to FAIL on the Pure &&& goal)", file)
-    root.print(0, file)
-    print_header("Overview after failed split", file)
-    root.quickview(0, file)
-
-    unfinished = set()
-    root.unfinished_nodes(unfinished)
-    file.write(f"Unfinished nodes: {len(unfinished)}\n")
+    assert _count_unfinished(root, file) == 2
 
 
 @model_test("IntroSplitPremConj", "Test_IntroSplitPremConj.thy", 29)
@@ -6345,32 +6334,23 @@ async def _test_InductionObviousProof(root: Root, file: MyIO):
 
 @model_test("MultiGoalQuickview", "Test_MultiGoalQuickview.thy", 10)
 async def _test_multi_goal_quickview(root: Root, file: MyIO):
-    """Test quickview rendering for root-level multi-goal lemma (shows P and Q and R).
-    Each goal is directly an assumption, so auto-Intro proves them all."""
+    """Each shows clause has its own editable goal and progress in quickview."""
+    assert root.num_goals == 3
     print_header("Initial State", file)
     root.print(0, file)
     print_header("Overview", file)
     root.quickview(0, file)
 
-    # Each goal (P, Q, R) is directly an assumption, so auto-Intro
-    # should auto-prove them all. Verify by attempting to fill —
-    # should fail because goals are already complete.
     for goal_name in ["goal1", "goal2", "goal3"]:
         root.session.age += 1
-        _outcome = await root.fill(f"{goal_name}.1", [Obvious.gen_single({"facts": []})])
-        if _outcome.failure is not None:
-            file.write(
-                f"No step {goal_name}.1 needed (auto-proved): "
-                f"{type(_outcome.failure).__name__}: {_outcome.failure}\n")
-        else:
-            print_header(f"Overview ({goal_name} filled manually)", file)
-            root.quickview(0, file)
+        outcome = await root.fill(f"{goal_name}.1", [Obvious.gen_single({"facts": []})])
+        assert outcome.failure is None, outcome.failure
+        print_header(f"Overview ({goal_name} filled manually)", file)
+        root.quickview(0, file)
 
     print_header("Final Overview", file)
     root.quickview(0, file)
-    unfinished = set()
-    root.unfinished_nodes(unfinished)
-    file.write(f"Unfinished nodes: {len(unfinished)}\n")
+    assert _count_unfinished(root, file) == 0
 
 
 @model_test("ObviousTimeout_default", "Test_ObviousTimeout2.thy", 8)
@@ -10154,6 +10134,7 @@ async def _test_CommitGroupBMidBatch(root: Root, file: MyIO):
         root.session,
         {"target_step": "1", "action": "fill", "proof_operations": [
             {"operation": "Branch", "thought": "trichotomy closes the proof line",
+             "exhaustiveness_proof": [],
              "cases": [
                  {"statement": {"english": "positive", "isabelle": "x > 0", "name": "positive"}},
                  {"statement": {"english": "zero", "isabelle": "x = 0", "name": "zero"}},
@@ -12360,6 +12341,7 @@ async def _test_NestedBranchCases(root: Root, file: MyIO):
     root.session.age += 1
     await root.fill("1", [Branch.gen_single({
         "thought": "trichotomy on x",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "positive", "isabelle": "x > 0", "name": "pos"},
              "proof": [{"operation": "Obvious", "facts": []}]},
@@ -12396,6 +12378,7 @@ async def _test_BatchCase1Reject(root: Root, file: MyIO):
     # by `_close_by` plus a FOOTER warning.
     ops2 = [
         {"operation": "Branch", "thought": "trichotomy",
+         "exhaustiveness_proof": [],
          "cases": [
              {"statement": {"english": "p", "isabelle": "x > 0", "name": "p"}},
              {"statement": {"english": "z", "isabelle": "x = 0", "name": "z"}},
@@ -12623,6 +12606,119 @@ async def _test_InferenceRule_ProofsUnderSupply(root: Root, file: MyIO):
         file.write(f"  {gn.id}: has_body={has_body}\n")
 
 
+@model_test("CaseProofs", "Test_CaseProofs.thy", 17)
+async def _test_case_proofs(root: Root, file: MyIO):
+    """Bind actual case facts before the body, including the single-case splice."""
+    from .mcp_http_server import _edit_tool_logic
+
+    async def fill(step, op, action="fill"):
+        reply, failed = await _edit_tool_logic(root.session, {
+            "action": action, "target_step": step, "proof_operations": [op]})
+        assert not failed, reply
+
+    def obvious(*facts):
+        return {"operation": "Obvious", "facts": [{"name": f} for f in facts]}
+
+    await root.fill("goal1.1", [CaseSplit.gen_single({
+        "target_isabelle_term": "b", "proofs": [
+            {"case_name": "True", "premise_name": "True", "body": [obvious()]},
+            {"case_name": "False", "premise_name": "hb", "body": []}]})])
+    failed_case = root.locate_node("goal1.1.True")
+    assert failed_case.status.status == EvaluationStatus.Status.FAILURE
+    assert not any(op.command == "BIND_CASE" for op in failed_case.assemble())
+    assert root.locate_node("goal1.1.False").status.status == EvaluationStatus.Status.SUCCESS
+    assert not cast(GoalNode, root.locate_node("goal1")).is_proof_finished()
+    await fill("goal1.1", {
+        "operation": "CaseSplit", "thought": "Split the boolean.", "target_isabelle_term": "b",
+        "proofs": [{"case_name": "true", "premise_name": "hb", "body": [obvious("hb")]},
+                   {"case_name": "False", "premise_name": "hb", "body": []}]}, "amend")
+    await fill("goal1.1.False.1", obvious("hb"))
+    pair = {"operation": "CaseSplit", "thought": "Expose the pair.", "target_isabelle_term": "p"}
+    await root.fill("goal2.1", [CaseSplit.gen_single(dict(pair, proofs=[
+        {"case_name": "Pair", "premise_name": "Pair", "body": [obvious()]}]))])
+    bad = root.locate_node("goal2.1")
+    assert bad.status.status == EvaluationStatus.Status.FAILURE
+    assert not any(op.command == "BIND_CASE" for op in bad.assemble())
+    assert not cast(GoalNode, root.locate_node("goal2")).is_proof_finished()
+    await root.amend("goal2.1", [CaseSplit.gen_single(dict(pair, proofs=[
+        {"case_name": "Pair", "case_variables": ["x", "y"],
+         "premise_name": "hp", "body": [obvious("hp")]}]))])
+    await root.amend("goal2.1", [CaseSplit.gen_single(dict(pair, simplify=False))])
+    assert cast(GoalNode, root.locate_node("goal2")).is_proof_finished()
+    assert root.locate_node("goal2.1").assemble()[0].arg[1] == ["x", "y"]
+    fixed = [{"name": v, "status": "fixed"} for v in ("b", "p", "xs", "t")]
+    await fill("goal3.1", {
+        "operation": "Induction", "thought": "Induct on the list.", "target_isabelle_term": "xs",
+        "variables": fixed,
+        "proofs": [{"case_name": "Nil", "body": [obvious()]},
+                   {"case_name": "Cons", "case_variables": ["a", "ys"], "premise_name": "ih",
+                    "body": [obvious("ih", "Cons.IH")]}]})
+    await fill("goal4.1", {
+        "operation": "Induction", "thought": "Induct on the tree.", "target_isabelle_term": "t",
+        "variables": fixed, "simplify": False,
+        "proofs": [{"case_name": "Tip", "body": [obvious()]},
+                   {"case_name": "Fork", "premise_name": "both", "body": [obvious("both")]}]})
+    step = root.locate_node("goal4.1.Fork.1")
+    group, left, right, native = await step.ml_state.fetch_facts(
+        [{"name": f} for f in ("both", "both(1)", "both(2)", "Fork.IH")])
+    assert isinstance(group, IsabelleFact_Presented) and isinstance(native, IsabelleFact_Presented)
+    assert isinstance(left, IsabelleFact_Presented) and isinstance(right, IsabelleFact_Presented)
+    assert len(group.expression) == 2 and group.expression == native.expression
+    assert group.expression == left.expression + right.expression
+    assert root.is_proof_finished()
+    # A fallback that ignores an unknown fact can also close a trivial goal.
+    # Check the names in the actual assembled hammer arguments.
+    ops = root.assemble()
+    assert [op.arg for op in ops if op.command == "BIND_CASE"] == ["hb", "hb", "hp", "ih", "both"]
+    assert [[f[0] for f in op.arg[0]] for op in ops if op.command == "HAMMER"] == [
+        ["hb"], ["hb"], ["hp"], [], ["ih", "Cons.IH"], [], ["both"]]
+    file.write("Case premises available in inline and deferred proofs.\n")
+
+
+@model_test("BranchExhaustiveness", "Test_BranchExhaustiveness.thy", 10)
+async def _test_branch_exhaustiveness(root: Root, file: MyIO):
+    """The test driver replays the assembled proof from $init on completion.
+    A Branch on a non-final goal must leave its siblings outside every case."""
+    from .mcp_http_server import _edit_tool_logic
+
+    def obvious(*facts):
+        return {"operation": "Obvious", "facts": [{"name": f} for f in facts]}
+
+    def branch(term, *, other=None, **kwargs):
+        def case(name, prop):
+            return {"name": name, "statement": {"english": prop, "isabelle": prop},
+                    "proof": [obvious(name)]}
+        return {"operation": "Branch", "thought": "Split by truth value.",
+                "cases": [case("yes", term), case("no", other or "¬ " + term)], **kwargs}
+
+    async def edit(step, op, action="fill"):
+        reply, failed = await _edit_tool_logic(root.session, {
+            "action": action, "target_step": step, "proof_operations": [op]})
+        assert not failed, reply
+
+    await edit("goal1.1", branch("P"))
+    leaf = root.locate_node("goal1.1.0.1")
+    assert isinstance(leaf, Obvious) and leaf.the_operation().arg[2]
+    assert cast(GoalNode, root.locate_node("goal1")).is_proof_finished()
+    await edit("goal2.1", branch("Q", exhaustiveness_proof=[obvious("excluded_middle")]))
+    assert cast(GoalNode, root.locate_node("goal2")).is_proof_finished()
+    await edit("goal3.1", branch("P", exhaustiveness_proof=[]))
+    assert not cast(GoalNode, root.locate_node("goal3.1.0")).sub_nodes
+    await edit("goal3.1.0.1", obvious())
+    assert cast(GoalNode, root.locate_node("goal3")).is_proof_finished()
+
+    # P ∨ Q is not exhaustive. The two case proofs should still run.
+    await edit("goal4.1", branch("P", other="Q"))
+    zero = cast(GoalNode, root.locate_node("goal4.1.0"))
+    assert not zero.sub_nodes and not zero.is_proof_finished() and zero._is_trivial is None
+    assert all(cast(GoalNode, root.locate_node(f"goal4.1.{i}")).is_proof_finished() for i in (1, 2))
+    await root.locate_node("goal4.1")._refresh_me_alone(False)
+    assert not zero.sub_nodes
+    await edit("goal4.1", branch("P"), "amend")
+    assert root.is_proof_finished()
+    file.write("All four Branch proofs completed.\n")
+
+
 @model_test("BranchPartialProofs", "Test_NestedBranchCases.thy", 8)
 async def _test_BranchPartialProofs(root: Root, file: MyIO):
     """Branch with 3 cases but only case 1 and 3 have proofs.
@@ -12632,6 +12728,7 @@ async def _test_BranchPartialProofs(root: Root, file: MyIO):
     root.session.age += 1
     await root.fill("1", [Branch.gen_single({
         "thought": "trichotomy, partial proofs",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "positive", "isabelle": "x > 0", "name": "pos"},
              "proof": [{"operation": "Obvious", "facts": []}]},
@@ -12720,6 +12817,7 @@ async def _test_CcontrIntroMatch(root: Root, file: MyIO):
     root.session.age += 1
     await root.fill("3", [Branch.gen_single({
         "thought": "Case split on whether n ≤ sqrt(p/3)",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"name": "small",
                            "english": "n small enough for h1 to apply",
@@ -14732,6 +14830,7 @@ async def _test_Branch_SorryNextFail_Real(root: Root, file: MyIO):
         {"target_step": "2", "action": "fill", "proof_operations": [
             {"operation": "Branch",
              "thought": "Case split: c > 0 or c <= 0",
+             "exhaustiveness_proof": [],
              "cases": [
                  {"statement": {"english": "c is positive", "isabelle": "(0::real) < c"},
                   "name": "c_pos"},
@@ -16731,6 +16830,7 @@ async def _test_WorkerGoalNodeScope(root: Root, file: MyIO):
     session.age += 1
     await root.fill("1", [Branch.gen_single({
         "thought": "split on the sign of x",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "x positive", "isabelle": "x > 0", "name": "pos"}},
             {"statement": {"english": "x negative", "isabelle": "x < 0", "name": "neg"}},
@@ -17850,6 +17950,7 @@ async def _test_goal_hints_delivery(root: Root, file: MyIO):
     session.age += 1
     await root.fill("2.1", [Branch.gen_single({
         "thought": "trichotomy",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "a is below 1", "isabelle": "a < 1", "name": "lt"}},
             {"statement": {"english": "a is 1", "isabelle": "a = 1", "name": "eq"}},
@@ -18149,6 +18250,7 @@ async def _test_define_delegation_set(root: Root, file: MyIO):
         "name": "h1"})])
     await root.fill("1.1", [Branch.gen_single({
         "thought": "split on the sign of x",
+        "exhaustiveness_proof": [],
         "cases": [
             {"statement": {"english": "x nonneg", "isabelle": r"x \<ge> 0", "name": "nonneg"}},
             {"statement": {"english": "x negative", "isabelle": "x < 0", "name": "neg"}},
@@ -18260,9 +18362,9 @@ async def _test_define_both_phases_deferred(root: Root, file: MyIO):
 
 @model_test("Define_CaseSplitInductionRedirect", "Test_Define_CaseSplitInductionRedirect.thy", 8)
 async def _test_define_casesplit_induction_redirect(root: Root, file: MyIO):
-    """Corner case (A2 family, not just Branch): a `CaseSplit` and an `Induction`
-    each placed INSIDE a Have. Their case GoalNodes must redirect UP to the
-    enclosing Have (the same SubgoalMaker redirect Branch uses in §7.4)."""
+    """Test the named-block fallback for CaseSplit and Induction under Have.
+    Direct requests for an expanded branch are resolved by Session before
+    this walk and covered by test_delegatable_target.py."""
     session = root.session
     session.age += 1
     await root.fill("1", [Have.gen_single({

@@ -1,5 +1,5 @@
 from re import I
-from Isabelle_RPC_Host import isabelle_remote_procedure, Connection
+from Isabelle_RPC_Host import isabelle_remote_procedure, Connection, IsabelleError, IsabelleInterrupt
 from .model import *
 from .model import interrupts_are_cancellations
 from .task import TASK_REGISTRY
@@ -187,6 +187,18 @@ async def _ensure_semantic_db(connection) -> None:
             "No pre-built semantic database is installed on this machine — AoA "
             "will run without it. Install it with:\n"
             "    isabelle-semantics pull")
+
+
+async def _report_request_counts(connection: Connection, runtime: Runtime) -> None:
+    # Keep the original stats tuple (including verification replay time) intact.
+    name = "IsaMini.request_counts"
+    try:
+        await connection.callback(name, runtime.request_counts())
+    except IsabelleInterrupt:
+        raise
+    except IsabelleError as e:
+        if e.errors != [f"Unknown callback: {name}"]:  # older ML
+            raise
 
 
 @isabelle_remote_procedure("IsaMini.AoA")
@@ -421,11 +433,13 @@ async def IsaMini_AoA(data: tuple, connection: Connection):
                     f.write(json.dumps(assembled))
             except Exception as e:
                 _logger.warning(f"Failed to write proof.json: {e}")
+        await _report_request_counts(connection, runtime)
         return (assembled, replayed_state, cost + (replayed_ms,), None, None)
     else:
         reason = quit_obj.reason if quit_obj is not None else "resource_exhausted"
         detail = quit_obj.detail if quit_obj is not None else None
         logger.info("[AoA] proof not finished (reason=%s)", reason)
+        await _report_request_counts(connection, runtime)
         return (assembled, None, cost + (_ZERO_TIMES_MS,), reason, detail)
 
 

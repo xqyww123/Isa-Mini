@@ -99,10 +99,9 @@ def test_execute_gate():
     result, is_error = asyncio.run(ex.execute("edit", corrupt_args))
     check(is_error is True, "corrupted input -> is_error")
     check("unpaired UTF-16 surrogate" in result, "rejection wording")
-    check(session.meta_events
-          and session.meta_events[0][0] == "CORRUPTED_TOOL_INPUT"
-          and session.meta_events[0][1]["tool"] == "edit"
-          and "\\ud835" in session.meta_events[0][1]["value"],
+    [corrupt] = [fields for event, fields in session.meta_events
+                 if event == "CORRUPTED_TOOL_INPUT"]
+    check(corrupt["tool"] == "edit" and "\\ud835" in corrupt["value"],
           "CORRUPTED_TOOL_INPUT meta event with ascii-escaped value")
     check(not any("\ud835" in str(v) for _, f in session.meta_events
                   for v in f.values()),

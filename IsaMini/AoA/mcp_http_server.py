@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 import copy
 import json
 import os
@@ -35,17 +37,17 @@ import uvicorn
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server
 from mcp.server.lowlevel import Server as MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from Isabelle_RPC_Host import pretty_unicode
 from Isabelle_RPC_Host.universal_key import EntityKind
 from .model import (
-    Runtime, BUILTIN_OPERATIONS,
+    Runtime, ToolAudit, BUILTIN_OPERATIONS,
     bind_session_context, Session, Node, NonLeaf_Node, StdBlock,
     Root, GlobalEnv, GoalNode,
-    Resolved_Node, Resolved_Slot,
+    Resolved_Slot, Resolved_Node, EditOutcome,
     IsaTerm, ContinuingInteraction, ImmediateAnswer,
-    AoA_Error, ArgumentError, IsabelleError, InternalError,
+    AoA_Error, ArgumentError, IsabelleError, InternalError, InternalError_UnparsedTerm,
     CannotDelete_Root, NodeNotFound, ProofTreeTooDeep,
     EvaluationStatus, WorkerHandle, WorkerYield, Have, EditVerdict, _is_strict_ancestor,
     _is_direct_global_decl, _enclosing_global_decl,
@@ -91,6 +93,9 @@ from . import config
 # Schema Loading
 # ============================================================================
 
+from .edit_input import (SkippedSubtree, _find_lone_surrogate,
+                         is_batch as _is_edit_batch, normalize_edit)
+from jsonschema import Draft202012Validator
 from .edit_schema import BASE_EDIT_SCHEMA, load_schema as _load_schema
 
 _cc_delete_schema = _load_schema("cc_delete.jsonc")
@@ -173,7 +178,10 @@ def _flatten_edit_schema(schema: dict) -> dict:
             if ref and isinstance(ref, str) and ref.startswith("#/$defs/"):
                 name = ref[len("#/$defs/"):]
                 if name == "Proof":
-                    return _make_flat_proof()
+                    proof = _make_flat_proof()
+                    if "description" in node:
+                        proof["description"] = node["description"]
+                    return proof
                 if name == "Operation":
                     if in_proof:
                         return _make_flat_proof()
@@ -199,6 +207,8 @@ def _flatten_edit_schema(schema: dict) -> dict:
     po = flat.get("properties", {}).get("proof_operations")
     if po and po.get("type") == "array":
         po["type"] = ["array", "string"]
+        if "edits" in flat["properties"]:
+            flat["properties"]["edits"]["items"]["properties"]["proof_operations"] = copy.deepcopy(po)
 
     _assert_no_refs(flat)
     return flat
@@ -259,6 +269,9 @@ def _merge_edit_operations_schema(flat: dict) -> dict:
         "required": ["operation"],
         "additionalProperties": False,
     }
+    if "edits" in flat["properties"]:
+        flat["properties"]["edits"]["items"]["properties"]["proof_operations"] = copy.deepcopy(
+            flat["properties"]["proof_operations"])
     return flat
 
 
@@ -322,49 +335,65 @@ def _check_tool_permission(session: Session, tool_name: str) -> str | None:
 # ============================================================================
 
 async def _edit_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
-    ops = args.get("proof_operations")
-    if isinstance(ops, str):
-        try:
-            ops = json.loads(ops)
-        except (json.JSONDecodeError, ValueError):
-            pass
-    if isinstance(ops, dict):
-        ops = [ops]
-    if ops is not args.get("proof_operations"):
-        args = {**args, "proof_operations": ops}
     _tn = session.tool_name(TOOL_EDIT)
-    session.log_tool_call(_tn, args)
+    incoming = _mcp_edit_input.get()
+    skipped: list[SkippedSubtree] = []
+    if incoming is not None and incoming[0] is session:
+        skipped.extend(incoming[2])
+        session.log_tool_call(_tn, incoming[1])
+    else:
+        session.log_tool_call(_tn, args)
 
     # Tolerant redirect: the LLM sometimes calls `edit` with delete-style args
     # (`action: "delete"` + `target_steps` instead of `target_step`).  Proxy to
     # the real delete handler instead of erroring on missing `target_step`.
-    if args.get("action") == "delete" and "target_steps" in args:
+    if args.get("edits") is None and args.get("action") == "delete" and "target_steps" in args:
         return await _delete_tool_logic(session, args)
 
+    if args.get("edits") is not None:
+        response, is_error = await _edit_batch_logic(session, args)
+    else:
+        result = await _apply_edit(session, args, skipped)
+        if isinstance(result, str):
+            session.log_tool_response(_tn, f"ERROR: {result}")
+            return result, True
+        if skipped:
+            session.warnings.extend(_pruning_messages(session, result, skipped))
+        response, finished = await P.edit_message(session.root, result, session)
+        if finished:
+            await session.interrupt()
+        is_error = result.failure is not None and result.failure.is_error
+        await _after_edit(session, args, is_error)
+    session.log_tool_response(_tn, response)
+    return response, is_error
+
+
+def _pruning_messages(session: Session, outcome: EditOutcome, skipped: list[SkippedSubtree],
+                      prefix: str = "") -> list[str]:
+    messages = [issue.message(outcome, session, path_prefix=prefix) for issue in skipped]
+    session._log_meta("EDIT_PRUNED", warnings=messages)
+    return messages
+
+
+async def _apply_edit(session: Session, args: dict, skipped: list[SkippedSubtree]) -> EditOutcome | str:
+    """One edit under the caller's channel. A string is a recoverable error."""
     # IsabelleError is caught here (not in ToolExecutor.execute) so it stays a
     # recoverable (msg, True) return: a malformed/ill-typed term in a block
     # statement (HAVE/OBTAIN/Induction/Intro) escapes root.fill/amend as an
-    # IsabelleError, and the agent should see it and retry — and the mutate
-    # cooldown in execute must still fire on it. ConnectionError/EOFError and
+    # IsabelleError, and the agent should see it and retry. When enabled, the
+    # mutation cooldown also applies here. ConnectionError/EOFError and
     # truly-unexpected exceptions propagate to execute for unified handling.
     try:
         step = args.get("target_step")
         if step is not None:
             step = str(step)
         action = args.get("action")
-        ops_list = args.get("proof_operations")
         if not step:
             error_msg = "target_step must be a non-empty string"
-            session.log_tool_response(_tn, f"ERROR: {error_msg}")
-            return (error_msg, True)
+            return error_msg
         if not isinstance(action, str):
             error_msg = "action must be a string"
-            session.log_tool_response(_tn, f"ERROR: {error_msg}")
-            return (error_msg, True)
-        if not isinstance(ops_list, list) or not ops_list:
-            error_msg = "proof_operations must be a non-empty array of proof operations"
-            session.log_tool_response(_tn, f"ERROR: {error_msg}")
-            return (error_msg, True)
+            return error_msg
         # A worker addresses steps relative to its own scope; map to the absolute
         # tree id for engine calls, but keep `step` (as supplied) for messages.
         abs_step = session._resolve_display_id(step)
@@ -379,8 +408,7 @@ async def _edit_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
             error_msg = ("This step is outside the goal you were asked to prove — you may "
                          "only edit within your own sub-proof. If you need a fact established "
                          "elsewhere, use `request`.")
-            session.log_tool_response(_tn, f"ERROR: {error_msg}")
-            return (error_msg, True)
+            return error_msg
         if verdict is EditVerdict.LOCKED:
             assert blocker is not None  # LOCKED always carries the blocking handle
             wstep = session._display_id(blocker.target.id)
@@ -400,8 +428,7 @@ async def _edit_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
                 error_msg = (
                     f"Cannot edit step {step} because a sub-agent is working on step {wstep}, "
                     f"which overlaps step {step}. {_resume_hint}")
-            session.log_tool_response(_tn, f"ERROR: {error_msg}")
-            return (error_msg, True)
+            return error_msg
         # Global-lemma delegation gate (opt-in, non-worker-major only): block a
         # fill/insert_before/amend that writes INTO a global declaration's proof
         # body, steering the major to dispatch a sub-agent instead. delete and
@@ -414,18 +441,21 @@ async def _edit_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
                     "Declaring global lemmas is great though you shouldn't prove a global "
                     "lemma yourself. Dispatch a sub-agent with `subagent` on step "
                     f"{session._display_id(_gtarget.id)} to prove it.")
-                session.log_tool_response(_tn, f"ERROR: {error_msg}")
-                return (error_msg, True)
+                return error_msg
 
-        # Parse atomically: validation, splice, and Parsed_Opr construction
-        # all happen in one pass — on any failure, no tree mutation has
-        # occurred.
+        # Preserve the ordinary parser and its sequence checks. On bad
+        # arguments, retry the original input bottom-up before any mutation.
         try:
+            ops_list = normalize_edit(session, args).get("proof_operations")
+            if not isinstance(ops_list, list) or not ops_list:
+                error_msg = "proof_operations must be a non-empty array of proof operations"
+                return error_msg
             gns = Parse_Op_List(ops_list, "proof_operations")
-        except AoA_Error as e:
-            error_msg = str(e)
-            session.log_tool_response(_tn, f"ERROR: {error_msg}")
-            return (error_msg, True)
+        except ArgumentError:
+            if action == "amend":
+                raise  # A partial replacement could delete an existing proof.
+            recovered = normalize_edit(session, args, skipped=skipped)
+            gns = Parse_Op_List(recovered["proof_operations"], "proof_operations")
 
         root = session.root
         session.age += 1
@@ -438,53 +468,152 @@ async def _edit_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
                 outcome = await root.amend(abs_step, gns)
             case _:
                 error_msg = P.invalid_action_error(action)
-                session.log_tool_response(_tn, f"ERROR: {error_msg}")
-                return (error_msg, True)
+                return error_msg
 
         session.refresh_YAML()
-        response, finished = await P.edit_message(root, outcome, session)
-        if finished:
-            await session.interrupt()
-        is_error = outcome.failure is not None and outcome.failure.is_error
-        if not is_error:
-            session._session_edit_count += 1
-        session.log_tool_response(_tn, response)
-        session.log_proof_tree_snapshot(f"after_{action}_step_{abs_step}")
-
-        depth_exceeded = session._depth_limit_exceeded
-        session._depth_limit_exceeded = False
-        if depth_exceeded:
-            session._depth_limit += 5
-            session._retry_count += 1
-            session.log_AoA_opr(
-                f"Proof tree depth exceeded limit, "
-                f"new limit: {session._depth_limit}")
-            if session._retry_count >= session.max_retries:
-                # The retry budget is used up, this exceedance its last charge:
-                # a budget's end, not the agent's own surrender.
-                session.settle_quit(ResourceExhausted(
-                    f"proof tree depth exceeded limit {session._depth_limit - 5}"))
-                await session.interrupt()
-            else:
-                await session.request_restart()
-
-        return (response, is_error)
+        return outcome
     except IsabelleError as e:
-        error_msg = f"Isabelle error: {'; '.join(pretty_unicode(err) for err in e.errors)}"
-        session.log_tool_response(_tn, f"ERROR: {error_msg}")
-        return (error_msg, True)
+        return f"Isabelle error: {'; '.join(pretty_unicode(err) for err in e.errors)}"
+    except InternalError_UnparsedTerm as e:
+        return str(e)
+    except (InternalError, LMUnreachable):
+        raise
     except AoA_Error as e:
-        # A recoverable, agent-facing error raised anywhere in the edit's
-        # EXECUTION (not just the up-front `Parse_Op_List` guard above) — e.g. a
-        # re-parse deep inside `root.fill`/`amend`, such as InferenceRule's
-        # auto-convert-to-Rewrite. Return it as (msg, True) so the agent can
-        # retry, matching the delete tool's whole-body `except AoA_Error`.
-        # Without this it would escape to `ToolExecutor.execute`'s fail-fast
-        # `except Exception: sys.exit(1)` and kill the whole host. Genuinely
-        # unexpected (non-AoA_Error) exceptions still reach that fail-fast net.
-        error_msg = str(e)
-        session.log_tool_response(_tn, f"ERROR: {error_msg}")
-        return (error_msg, True)
+        return str(e)
+
+
+async def _after_edit(session: Session, args: dict, is_error: bool) -> None:
+    if not is_error:
+        session._session_edit_count += 1
+    abs_step = session._resolve_display_id(str(args["target_step"]))
+    session.log_proof_tree_snapshot(f"after_{args['action']}_step_{abs_step}")
+    depth_exceeded = session._depth_limit_exceeded
+    session._depth_limit_exceeded = False
+    if depth_exceeded:
+        session._depth_limit += 5
+        session._retry_count += 1
+        session.log_AoA_opr(
+            f"Proof tree depth exceeded limit, "
+            f"new limit: {session._depth_limit}")
+        if session._retry_count >= session.max_retries:
+            # The retry budget is used up, this exceedance its last charge:
+            # a budget's end, not the agent's own surrender.
+            session.settle_quit(ResourceExhausted(
+                f"proof tree depth exceeded limit {session._depth_limit - 5}"))
+            await session.interrupt()
+        else:
+            await session.request_restart()
+
+
+
+@dataclass
+class _BatchItem:
+    args: dict
+    skipped: list[SkippedSubtree] = field(default_factory=list)
+    error: str | None = None
+    # A slot and the node eventually inserted into it are different targets.
+    anchor: Resolved_Node | Resolved_Slot | None = None
+
+
+def _edit_target(session: Session, args: dict) -> Resolved_Node | Resolved_Slot | None:
+    step = args.get("target_step")
+    if not isinstance(step, str) or not step:
+        return None
+    try:
+        return session.root.locate_node_or_slot(session._resolve_display_id(step))
+    except NodeNotFound:
+        return None  # An earlier item may create this step.
+
+
+def _batch_items(edits: list) -> list[_BatchItem]:
+    items = []
+    for edit in edits:
+        item = _BatchItem(edit if isinstance(edit, dict) else {})
+        if not isinstance(edit, dict) or set(edit) - {"target_step", "action", "proof_operations"}:
+            item.error = "Expected a single edit with action, target_step and proof_operations."
+        elif not isinstance(edit.get("target_step"), str) or not edit["target_step"]:
+            item.error = "target_step must be a non-empty string"
+        elif edit.get("action") not in ("fill", "amend", "insert_before"):
+            item.error = P.invalid_action_error(str(edit.get("action")))
+        items.append(item)
+    return items
+
+
+async def _edit_batch_logic(session: Session, args: dict) -> tuple[str, bool]:
+    """One channel, one model tool call, independent commits in input order."""
+    edits = args["edits"]
+    if not isinstance(edits, list) or not edits:
+        return "edits must be a non-empty array.", True
+    if any(v is not None for k, v in args.items() if k != "edits"):
+        return "Supply either edits or a single edit.", True
+    prepared = _mcp_batch.get()
+    items = prepared[1] if prepared and prepared[0] is session else _batch_items(edits)
+    for item in items:
+        if not item.error:
+            item.anchor = _edit_target(session, item.args)
+
+    lines: list[str] = []
+    pending: list[tuple[int, int, EditOutcome]] = []
+    changed = False
+    stopped = ""
+    for i, item in enumerate(items):
+        edit = item.args
+        label = f"[{i + 1}] {edit.get('action', '?')} {edit.get('target_step', '?')}"
+        if not stopped and i and (session.quit_info is not None or session.check_budget(within_tool=True)):
+            stopped = "session stopped"
+        if stopped:
+            lines.append(f"{label} — not run ({stopped})")
+            continue
+        if item.error:
+            lines.append(f"{label} — failed\n    {item.error}")
+            continue
+        actual = _edit_target(session, edit)
+        if item.anchor is not None and actual != item.anchor:
+            lines.append(f"{label} — skipped (target changed)")
+            continue
+        outcome = await _apply_edit(session, edit, item.skipped)
+        details = []
+        if isinstance(outcome, str):
+            status = "failed"
+            details.append(outcome)
+        else:
+            failure = outcome.failure
+            if failure:
+                details.append(failure.render(session._display_id, session._postprocess_outbound_text))
+            if not outcome.committed:
+                status = "failed" if failure else "skipped"
+            else:
+                changed = True
+                parent = outcome.committed[0].parent
+                if item.skipped or failure or any(
+                        node.status.status in (EvaluationStatus.Status.FAILURE, EvaluationStatus.Status.CANCELLED)
+                        for node in outcome.committed):
+                    status = "partial"
+                elif isinstance(parent, StdBlock) and parent.is_proof_finished():
+                    status = "proved"
+                else:
+                    status = "applied"
+            # A rollback may refresh and solve a previously open goal.
+            if not session.proof_scope_unfinished_nodes():
+                stopped = "proof complete"
+                changed = True
+            await _after_edit(session, edit, failure is not None and failure.is_error)
+        lines.append(f"{label} — {status}")
+        details.extend(session.warnings)
+        session.warnings.clear()
+        lines.extend("    " + line for msg in details for line in msg.splitlines())
+        if item.skipped and isinstance(outcome, EditOutcome):
+            pending.append((len(lines), i, outcome))
+        session._log_meta("EDIT_BATCH_ITEM", index=i, status=status, details=details)
+    # Resolve Fill hints against the final tree, as a later item can
+    # discharge the hole or replace the block that contained it.
+    for pos, i, result in reversed(pending):
+        warnings = _pruning_messages(session, result, items[i].skipped, f"edits[{i}].")
+        lines[pos:pos] = ["    " + w for w in warnings]
+    response, finished = await P.batch_edit_message(session, lines, changed)
+    if finished:
+        await session.interrupt()
+    return response, not changed
 
 
 def _archive_node(node: Node, session: Session) -> DeletedEntry:
@@ -511,7 +640,7 @@ async def _delete_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
     _tn = session.tool_name(TOOL_DELETE)
     session.log_tool_call(_tn, args)
     # IsabelleError caught here (not in execute) so it stays a recoverable
-    # (msg, True) return and still triggers the mutate cooldown; other
+    # (msg, True) return and triggers the optional mutation cooldown. Other
     # exceptions propagate to ToolExecutor.execute for unified handling.
     archive_len_before = len(session.runtime.deleted_archive)
     try:
@@ -893,13 +1022,22 @@ async def _read_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
     if yaml_path is None:
         raise InternalError("proof.yaml path not configured")
 
+    try:
+        with open(yaml_path, encoding="utf-8") as f:
+            all_lines = f.readlines()
+    except FileNotFoundError:
+        raise InternalError(f"proof.yaml not found at {yaml_path}")
+    if session._nf_pending_interaction is not None:
+        # The live tree may be halfway through an edit. Keep the frozen lines
+        # and their numbering, suppressing only hints recorded by its writer.
+        for number, (hint, fallback) in session._yaml_delegation_lines.items():
+            if 1 <= number <= len(all_lines):
+                line = all_lines[number - 1]
+                if line.lstrip(" ") == hint:
+                    all_lines[number - 1] = line.removesuffix(hint) + fallback
+
     # Whole-file dump when neither a step nor a line is requested.
     if step_ids is None and line_num is None:
-        try:
-            with open(yaml_path, encoding="utf-8") as f:
-                all_lines = f.readlines()
-        except FileNotFoundError:
-            raise InternalError(f"proof.yaml not found at {yaml_path}")
         if len(all_lines) > 100:
             error_msg = (
                 f"The proof contains {len(all_lines)} lines. "
@@ -911,11 +1049,6 @@ async def _read_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
         session.log_tool_response(_tn, result)
         return (result, False)
 
-    try:
-        with open(yaml_path, encoding="utf-8") as f:
-            all_lines = f.readlines()
-    except FileNotFoundError:
-        raise InternalError(f"proof.yaml not found at {yaml_path}")
     total_lines = len(all_lines)
 
     # Line-number path (no step ids): read forward from the given line.
@@ -1175,7 +1308,7 @@ async def _run_struggle_checkpoint(session: Session) -> str | None:
         return None
 
     buf = StringIO()
-    session.quickview_proof_scope(0, MyIO(buf))
+    session.quickview_proof_scope(0, MyIO(buf), allow_dispatch=False)
     quickview = buf.getvalue()
     detail = (
         f"[System checkpoint #{checkpoint_num}] "
@@ -1773,10 +1906,7 @@ async def _subagent_tool_logic(session: Session, args: dict) -> tuple[str, bool]
         return (full, True)
 
     def _whole_goal_err() -> tuple[str, bool]:
-        # The `target is None` case (no narrower named sub-goal above) and the
-        # `target is psr` whole-goal case are semantically identical — there is no
-        # narrower delegatable sub-goal, so delegating hands over the whole goal. One
-        # message, emitted at both sites (`step_id`/`_tn` resolve at call time).
+        # Both a missing narrower goal and the entire scope use this message.
         return _err(
             f"Delegating step `{step_id}` would hand the sub-agent the whole "
             f"goal you are responsible for — there is no narrower sub-goal to "
@@ -1787,77 +1917,34 @@ async def _subagent_tool_logic(session: Session, args: dict) -> tuple[str, bool]
     step_id = str(args.get("step_id", "")).strip()   # dispatcher-relative (for display)
     if not step_id:
         return _err("`step_id` is required — specify which step to delegate.")
-    abs_step_id = session._resolve_display_id(step_id)
     suggestions = args.get("suggestions", "")
     helpful_lemmas = args.get("helpful_lemmas") or []
-
-    # Accept an unfilled (open) proof slot id too — the address space `fill`
-    # accepts and the system advertises in "Fill step `N`". A slot `P.k` is the
-    # single open frontier of its parent block `P`, so delegating it ≡ delegating
-    # `P`; `from_slot` records the redirect so the note below always fires.
-    from_slot = False
     try:
-        located = session.root.locate_node_or_slot(abs_step_id)
+        node, from_slot, target = session._resolve_subagent_step(step_id)
     except NodeNotFound:
         return _err(f"No step `{step_id}` found.")
-    match located:
-        case Resolved_Node(node=node):
-            pass
-        case Resolved_Slot(parent=node):
-            from_slot = True
-        case _:                      # defensive: a future Resolved_Step variant
-            raise InternalError(f"unexpected Resolved_Step: {located!r}")
-
-    # Redirect to the node's nearest delegatable goal (a leaf or any non-goal
-    # node walks up to its enclosing goal; containers/directives return None).
-    target = node._nearest_goal_for_subagent()
     if target is None:
-        # No narrower delegatable sub-goal: `_nearest_goal_for_subagent` walked up to
-        # the Root container / GlobalEnv without finding a named block or Define.
-        # This is how a main agent dispatching a (bare) top-level goal lands
-        # here — it IS the whole goal, just with no narrower unit (NOT "no goal").
-        return _whole_goal_err()
-    # A goal-transforming step (e.g. Contradiction, or a freshly-emptied slot)
-    # has no delegatable sub-goal of its own, so `_nearest_goal_for_subagent`
-    # redirects UP to its enclosing goal. When that lands on the WHOLE goal the
-    # session is responsible for, delegating it would hand the sub-agent the
-    # entire proof — reject rather than silently scope the worker to it.
-    #   - worker: its own target IS `proof_scope_root` → `target is psr`.
-    #   - main: `proof_scope_root` is the `Root` *container*. A top-level
-    #     `GoalNode` redirects UP to `Root` (a GoalContainer → None), so it is caught
-    #     by the `target is None` arm above. The `target.parent is psr` clause below
-    #     is thus unreachable-by-construction (no delegatable node has `.parent is
-    #     Root`), KEPT only as a defensive guard should a future node resolve to a
-    #     direct child of `Root`.
-    psr = session.proof_scope_root
-    if target is psr or (not session.is_worker and target.parent is psr):
         return _whole_goal_err()
     if target is not node or from_slot:
         redirect_note = (f"Instead of step {step_id}, the sub-agent is working "
                          f"on step {session._display_id(target.id)}.\n")
     node = target
-    # Invariant: _nearest_goal_for_subagent only ever returns a provable goal
-    # block (Have / Obtain / Suffices / SetupRewriting / Define), all StdBlock
-    # subtypes. (A bare GoalNode is never returned — obligation GoalNodes
-    # redirect to the Define; case GoalNodes redirect to the enclosing named block.)
-    assert isinstance(node, StdBlock)
-
-    # The goal block's own operation must be sound, and the goal not yet proved.
-    if node.status.status == EvaluationStatus.Status.FAILURE:
+    error = session._subagent_target_error(node)
+    if error == "failed":
         reason = node.status.reason
         detail = f":\n{reason.reason}" if reason is not None else "."
         return _err(f"That step's own operation failed{detail}\n"
                     f"Fix it before delegating the proof of this step.")
-    if node.status.status == EvaluationStatus.Status.CANCELLED:
+    if error == "cancelled":
         return _err("That step was cancelled by an earlier failure. "
                     "Fix the earlier step first.")
-    if node.is_proof_finished():
+    if error == "proved":
         return _err("That step is already proved.")
 
     # ⑦ Worker confinement: a worker may only delegate a sub-goal STRICTLY inside
     # its own sub-proof (mirrors the edit-lock's confinement; the dispatch gate
     # below is orthogonal — it guards the antichain, not scope).
-    if session.is_worker and not _is_strict_ancestor(session.proof_scope_root, node):
+    if error == "outside":
         return _err("This step is outside the goal you were asked to prove — you "
                     "may only delegate sub-goals within your own sub-proof.")
 
@@ -1887,22 +1974,18 @@ async def _subagent_tool_logic(session: Session, args: dict) -> tuple[str, bool]
     # me at the worker I own and can resume/close. Unexpected errors below are
     # intentionally NOT caught — they propagate to the executor's fatal handler
     # (sys.exit(1)) so latent bugs surface early.
-    if node.worker_handle is not None and node.worker_handle.session is session:
-        handle = node.worker_handle
+    dispatch, handle = session._subagent_dispatch(node)
+    if dispatch == "resume":
+        assert handle is not None
         handle.resolve_resume(
             _subagent_resume_feedback(suggestions, helpful_lemmas))
         outcome = await handle.run_until_yield()
     else:
-        blocker = session._subagent_blocker(node)
-        if blocker is not None:
-            return _err(f"A sub-agent is already working on step {session._display_id(blocker.target.id)}, which "
+        if dispatch == "overlap":
+            assert handle is not None
+            return _err(f"A sub-agent is already working on step {session._display_id(handle.target.id)}, which "
                         f"overlaps the step you asked for; this is not allowed.")
-        # A foreign handle ON `node` with no enclosing worker of mine is an orphan
-        # (cascade-close prevents it) — surface the broken antichain invariant.
-        assert node.worker_handle is None, (
-            f"orphan sub-agent on {session._display_id(node.id)}: handle without an enclosing dispatched worker")
-        # ② Bound recursive delegation (main -> worker is layer 1).
-        if session._subagent_nesting_depth() >= session.SUBAGENT_NESTING_DEPTH:
+        if dispatch == "depth":
             return _err(f"You are too deeply nested to delegate further (limit: "
                         f"{session.SUBAGENT_NESTING_DEPTH} levels of sub-agents). Prove this goal "
                         f"yourself, or simplify the plan.")
@@ -2043,7 +2126,25 @@ async def _close_subagent_tool_logic(session: Session, args: dict) -> tuple[str,
 
 _REFRESH_COOLDOWN_CALLS = 50
 
-async def _refresh_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
+
+def _refresh_calls_remaining(session: Session, count: int) -> int:
+    return max(0, _REFRESH_COOLDOWN_CALLS - (count - session._total_calls_at_last_refresh))
+
+
+def _refresh_status(session: Session) -> str | None:
+    if session.pending_interaction is not None or session.quit_info is not None:
+        return None
+    remaining = _refresh_calls_remaining(session, session.total_tool_calls)
+    return json.dumps({"refresh_calls_remaining": remaining})
+
+
+def with_refresh_status(session: Session, text: str) -> str:
+    status = _refresh_status(session)
+    return text if status is None else text + "\n" + status
+
+
+async def _refresh_tool_logic(session: Session, args: dict, *,
+                              calls_before: int | None = None) -> tuple[str, bool]:
     _tn = session.tool_name(TOOL_REFRESH)
     session.log_tool_call(_tn, args)
     if session.fork_pending is not None:
@@ -2054,9 +2155,9 @@ async def _refresh_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
         msg = "Cannot refresh — another operation is pending."
         session.log_tool_response(_tn, msg)
         return (msg, True)
-    calls_since = session.total_tool_calls - session._total_calls_at_last_refresh
-    if calls_since < _REFRESH_COOLDOWN_CALLS:
-        remaining = _REFRESH_COOLDOWN_CALLS - calls_since
+    count = session.total_tool_calls if calls_before is None else calls_before
+    remaining = _refresh_calls_remaining(session, count)
+    if remaining:
         msg = (f"Cannot refresh yet — you must make at least {remaining} more "
                "tool calls first. Keep working: try a different approach.")
         session.log_tool_response(_tn, msg)
@@ -2147,6 +2248,15 @@ def _edit_schema_for(runtime: Runtime) -> dict:
         if name not in BUILTIN_OPERATIONS:
             schema["$defs"][name] = meta.cls.schema_for_call(runtime)
             schema["$defs"]["Operation"]["anyOf"].append({"$ref": f"#/$defs/{name}"})
+    # Advertise both the original arguments and a non-recursive array of
+    # those arguments. Tool providers disallow a union at the schema root.
+    single = {k: v for k, v in schema.items() if k != "$defs"}
+    schema["properties"] = {**schema["properties"], "edits": {
+        "type": "array", "minItems": 1, "items": copy.deepcopy(single),
+        "description": "Use instead of the single edit fields. Apply edits in order, "
+                       "continue after individual failures and show one final outline.",
+    }}
+    del schema["required"]
     return schema
 
 
@@ -2165,7 +2275,14 @@ def _tool_schemas_for(session: Session) -> dict[str, dict[str, Any]]:
     if session.is_interaction:
         assert session.parent is not None
         return _tool_schemas_for(session.parent)
-    base = _TOOL_SCHEMAS if session._can_offer_dispatch_tools() else _TOOL_SCHEMAS_WORKER
+    can_delegate = session._can_offer_dispatch_tools()
+    base = _TOOL_SCHEMAS if can_delegate else _TOOL_SCHEMAS_WORKER
+    if not can_delegate and session.is_major:
+        # A depth-limited worker can still ask its dispatcher for help.
+        # A standalone major has no dispatcher or workers.
+        # Only a WorkerHandle can initiate a refutation or constraint review.
+        hidden = {TOOL_REQUEST_LEMMAS, TOOL_ANSWER_REFUTATION, TOOL_ANSWER_CONSTRAINT_REQUEST}
+        base = {k: v for k, v in base.items() if k not in hidden}
     # Memory feature gates (AoA_enable_write_memory / AoA_enable_read_memory, tree-wide
     # via Runtime), applied here so they hold for every driver (ClaudeCode and Codex
     # build their MCP tool list from here; APIDriver reads it via
@@ -2299,37 +2416,16 @@ async def _write_memory_tool_logic(session: Session, args: dict) -> tuple[str, b
     raise AssertionError(f"write_experience answered {outcome!r}")
 
 
-def _find_lone_surrogate(obj, path: str = "") -> tuple[str, str] | None:
-    """(JSON path, string) of the first string containing a lone UTF-16
-    surrogate (code point in U+D800–U+DFFF), or None. Any code point in that
-    range in a Python str cannot be UTF-8-encoded, so its presence is an
-    exact corruption criterion. (Within ONE document json.loads merges a valid
-    escape pair into one non-BMP character — but a streaming decode that
-    parses each delta separately can split the pair, which is how lone
-    surrogates actually arise.) Dict KEYS are scanned too, not just values."""
-    if isinstance(obj, str):
-        if any(0xD800 <= ord(c) <= 0xDFFF for c in obj):
-            return (path or "$", obj)
-        return None
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            hit = (_find_lone_surrogate(k, f"{path}.{k}(key)")
-                   or _find_lone_surrogate(v, f"{path}.{k}"))
-            if hit:
-                return hit
-        return None
-    if isinstance(obj, list):
-        for i, v in enumerate(obj):
-            hit = _find_lone_surrogate(v, f"{path}[{i}]")
-            if hit:
-                return hit
-        return None
-    return None
+_mcp_edit_input: ContextVar[tuple[Session, dict, list[SkippedSubtree]] | None] = ContextVar(
+    "_mcp_edit_input", default=None)
+_mcp_batch: ContextVar[tuple[Session, list[_BatchItem]] | None] = ContextVar(
+    "_mcp_batch", default=None)
 
 
 class ToolExecutor:
     """Direct in-process tool dispatch. Used by both MCP server and APIDriver."""
 
+    _count_on_dispatch = False
     _SEARCH_HINT = (
         "\n\n---\n"
         "Hint: You've spent a while searching. What you need might not be "
@@ -2338,10 +2434,11 @@ class ToolExecutor:
     _SEARCH_HINT_THRESHOLD = 180  # seconds
     _BATCH_CANCEL_MSG = "Cancelled: a prior edit/delete in this batch failed. Review the error before continuing."
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, count_on_dispatch: bool = False):
         self._session = session
+        self._count_on_dispatch = count_on_dispatch
         self._subagent_lock = asyncio.Lock()
-        self._last_mutate_fail_time: float = 0.0
+        self._last_mutate_fail_time: float = float("-inf")
         self._channel = InteractionChannel()
         self._suspended_task: asyncio.Task | None = None
         session._channel = self._channel
@@ -2350,6 +2447,9 @@ class ToolExecutor:
         # lives here — under ClaudeCode the executor is otherwise a closure
         # local of `_create_mcp_server`. Same field APIDriver assigns itself.
         session._executor = self
+
+    def _in_mutate_cooldown(self) -> bool:
+        return config.ENABLE_MUTATE_COOLDOWN and time() - self._last_mutate_fail_time < 0.7
 
     async def discard_parked_interaction(self):
         """Discard a tool task parked on a non-forking interaction: cancel and
@@ -2387,6 +2487,11 @@ class ToolExecutor:
                 and self._suspended_task is None
                 and session._nf_pending_interaction is None):
             return False
+        # MCP validates normalized arguments before dispatch. An automatically
+        # assigned Have name can change on every insertion of the same edit.
+        raw = _mcp_edit_input.get()
+        if name == TOOL_EDIT and raw is not None and raw[0] is session:
+            arguments = raw[1]
         sig = f"{name}\x00{json.dumps(arguments, sort_keys=True, default=str)}"
         return session._note_repeat(sig)
 
@@ -2416,7 +2521,8 @@ class ToolExecutor:
 
     async def _run_tool_via_channel(
             self, coro, session: Session, is_edit: bool,
-            is_batch: bool = False) -> tuple[str, bool]:
+            is_batch: bool = False, *, is_delete: bool = False,
+            audit: ToolAudit | None = None) -> tuple[str, bool]:
         """Start *coro* as a Task, communicate via the channel.
 
         If the tool logic completes without triggering a non-forking
@@ -2425,6 +2531,9 @@ class ToolExecutor:
         suspended and the prompt returned to the agent.
         """
         if self._suspended_task is not None:
+            coro.close()
+            if audit is not None:
+                audit.end("rejected", "pending_interaction")
             return ("An operation is in progress. "
                     "Answer the pending interaction question first.", True)
 
@@ -2442,9 +2551,7 @@ class ToolExecutor:
         match msg:
             case EditResult(text, ie):
                 await task
-                if ie and is_edit and not is_batch:
-                    self._last_mutate_fail_time = time()
-                elif ie and not is_edit:
+                if config.ENABLE_MUTATE_COOLDOWN and ie and (is_delete or (is_edit and not is_batch)):
                     self._last_mutate_fail_time = time()
                 session.last_proof_op_time = time()
                 return (text, ie)
@@ -2525,17 +2632,46 @@ class ToolExecutor:
     # Main dispatch
     # ------------------------------------------------------------------
 
-    async def execute(self, name: str, arguments: dict) -> tuple[str, bool]:
+    async def _reject_budget(self, audit: ToolAudit, reason: str = "budget") -> tuple[str, bool]:
+        await self._session.interrupt()
+        audit.end("rejected", reason)
+        return ("Budget exhausted (time/tool-call limit reached). Halting.", True)
+
+    async def execute(self, name: str, arguments: dict, *,
+                      provider_id: str | None = None) -> tuple[str, bool]:
         """Execute a tool call. Returns (result_text, is_error).
 
         Handles permission checks, cooldown logic, and the search hint.
         Edit, delete, request, and subagent run as channel-connected Tasks
         (supporting non-forking interactions); other tools run inline.
         """
+        source = "api" if self._count_on_dispatch else "mcp"
+        audit = ToolAudit(self._session, source, name, provider_id)
+        with audit.guard():
+            result, is_error = await self._dispatch(name, arguments, audit)
+            if is_error:
+                audit.end("error", "tool_error")
+            else:
+                audit.end("completed", "returned")
+            return result, is_error
+
+    async def _dispatch(self, name: str, arguments: dict, audit: ToolAudit) -> tuple[str, bool]:
         session = self._session
         bind_session_context(session)
 
-        # Corruption gate, BEFORE any logging or bookkeeping: a lone UTF-16
+        # API: reserve a shared slot before validation, with no await between
+        # check and increment. Parallel queries and nested calls see it too.
+        calls_before = None
+        if self._count_on_dispatch:
+            if session.quit_info is not None:
+                return await self._reject_budget(audit, "session_quit")
+            if session.check_budget():
+                return await self._reject_budget(audit)
+            calls_before = session.total_tool_calls
+            session.total_tool_calls = calls_before + 1
+            audit.counted()
+
+        # Corruption gate, BEFORE logging tool arguments: a lone UTF-16
         # surrogate in tool input (a streaming decode halves a non-BMP char)
         # must never reach the proof tree — a corrupted Statement would poison
         # proof.yaml on every later render. The content is semantically damaged,
@@ -2549,20 +2685,14 @@ class ToolExecutor:
             corrupt_path, corrupt_value = hit
             session._log_meta("CORRUPTED_TOOL_INPUT", tool=name,
                               path=ascii(corrupt_path), value=ascii(corrupt_value))
+            audit.end("rejected", "corrupted_input")
             return ("Input validation error: argument text contains an "
                     "unpaired UTF-16 surrogate.", True)
 
-        # Hard budget enforcement at per-tool-call granularity, BEFORE the
-        # permission check (so even a would-be-denied call halts immediately).
-        # check_budget() reads the runtime-global wall clock + tool-call count
-        # (correct on workers/forks too) and, when exhausted, sets
-        # quit_info=ResourceExhausted (idempotent). interrupt() then stops the
-        # in-flight agent: the API drivers set _interrupted, so the loop breaks
-        # at the next boundary. Without this a single overlong tool batch could
-        # overshoot the deadline (check_budget otherwise runs only between turns).
-        if session.check_budget():
-            await session.interrupt()
-            return ("Budget exhausted (time/tool-call limit reached). Halting.", True)
+        # MCP drivers count externally. Keep their original per-call gate.
+        # Rechecking an API reservation here would refuse its last slot.
+        if not self._count_on_dispatch and session.check_budget():
+            return await self._reject_budget(audit)
 
         # Runaway-loop guard. A model can get stuck re-issuing the exact same
         # tool call over and over (identical name + arguments), making no
@@ -2579,39 +2709,51 @@ class ToolExecutor:
                 f"`{name}` calls in a row; restarting context")
             session._log_meta("LOOP_RESTART", tool=name)
             await session.request_restart()
+            audit.end("rejected", "loop_restart")
             return (f"Loop detected: {LOOP_REPEAT_THRESHOLD} identical calls; "
                     f"restarting context.", True)
 
         perm_error = _check_tool_permission(session, name)
         if perm_error:
+            audit.end("rejected", "permission")
             return (perm_error, True)
+
+        async def run_channel_handler(handler):
+            audit.executing()
+            r, e = await handler(session, arguments)
+            await self._channel.outbox.put(EditResult(r, e))
 
         is_error = False
         try:
             match name:
                 case "edit":
-                    ops = arguments.get("proof_operations") if isinstance(arguments, dict) else None
-                    is_batch = isinstance(ops, list) and len(ops) > 1
-                    if not is_batch and time() - self._last_mutate_fail_time < 0.7:
+                    if not isinstance(arguments, dict):
+                        audit.end("rejected", "invalid_arguments")
+                        return ('Expected an edit object or {"edits": [...]}.', True)
+                    ops = arguments.get("proof_operations")
+                    edits = arguments.get("edits")
+                    if isinstance(edits, list) and len(edits) == 1 and isinstance(edits[0], dict):
+                        ops = edits[0].get("proof_operations")
+                    is_batch = (isinstance(edits, list) and len(edits) > 1) or _is_edit_batch(ops, session)
+                    if not is_batch and self._in_mutate_cooldown():
                         result, is_error = self._BATCH_CANCEL_MSG, True
                         session.last_proof_op_time = time()
+                        audit.end("cancelled", "cooldown")
                     else:
-                        async def _run_edit():
-                            r, e = await _edit_tool_logic(session, arguments)
-                            await self._channel.outbox.put(EditResult(r, e))
                         result, is_error = await self._run_tool_via_channel(
-                            _run_edit(), session, is_edit=True, is_batch=is_batch)
+                            run_channel_handler(_edit_tool_logic), session,
+                            is_edit=True, is_batch=is_batch, audit=audit)
                 case "delete":
-                    if time() - self._last_mutate_fail_time < 0.7:
+                    if self._in_mutate_cooldown():
                         result, is_error = self._BATCH_CANCEL_MSG, True
                         session.last_proof_op_time = time()
+                        audit.end("cancelled", "cooldown")
                     else:
-                        async def _run_delete():
-                            r, e = await _delete_tool_logic(session, arguments)
-                            await self._channel.outbox.put(EditResult(r, e))
                         result, is_error = await self._run_tool_via_channel(
-                            _run_delete(), session, is_edit=False)
+                            run_channel_handler(_delete_tool_logic), session,
+                            is_edit=False, is_delete=True, audit=audit)
                 case n if n in ANSWER_TOOLS:
+                    audit.executing()
                     if self._suspended_task is not None:
                         result, is_error = await self._handle_nf_answer(
                             session, n, arguments)
@@ -2619,6 +2761,7 @@ class ToolExecutor:
                         result, is_error = await _answer_tool_dispatch(
                             session, n, arguments)
                 case "query":
+                    audit.executing()
                     result, is_error = await _query_tool_logic(session, arguments)
                     if not is_error and isinstance(session.role, Role_Interaction):
                         session.role.searches.append(result)   # resent by a Codex fork on a later attempt
@@ -2639,8 +2782,10 @@ class ToolExecutor:
                             await session.run_missing_lemma_survey(
                                 "query_interval")
                 case "recall":
+                    audit.executing()
                     result, is_error = await _read_tool_logic(session, arguments)
                 case "recall_removed":
+                    audit.executing()
                     result, is_error = await _recall_removed_tool_logic(session, arguments)
                 case "request":
                     # Channel-route like `subagent` (it likewise dispatches a worker):
@@ -2650,33 +2795,33 @@ class ToolExecutor:
                     # deadlocking on an un-pumped channel. Under `_subagent_lock` to
                     # keep worker dispatch serialized with `subagent`.
                     async with self._subagent_lock:
-                        async def _run_request():
-                            r, e = await _request_tool_logic(session, arguments)
-                            await self._channel.outbox.put(EditResult(r, e))
                         result, is_error = await self._run_tool_via_channel(
-                            _run_request(), session, is_edit=False)
+                            run_channel_handler(_request_tool_logic), session, is_edit=False, audit=audit)
                     session.last_proof_op_time = time()
                 case "report":
+                    audit.executing()
                     result, is_error = await _report_tool_logic(session, arguments)
                 case "subagent":
                     async with self._subagent_lock:
-                        async def _run_subagent():
-                            r, e = await _subagent_tool_logic(session, arguments)
-                            await self._channel.outbox.put(EditResult(r, e))
                         result, is_error = await self._run_tool_via_channel(
-                            _run_subagent(), session, is_edit=False)
+                            run_channel_handler(_subagent_tool_logic), session, is_edit=False, audit=audit)
                     session.last_proof_op_time = time()
                 case "cancel_subagent":
                     if self._suspended_task is not None:
+                        audit.end("rejected", "pending_interaction")
                         result = "Answer the pending interaction question first."
                         is_error = True
                     else:
                         async with self._subagent_lock:
+                            audit.executing()
                             result, is_error = await _close_subagent_tool_logic(session, arguments)
                     session.last_proof_op_time = time()
                 case "refresh":
-                    result, is_error = await _refresh_tool_logic(session, arguments)
+                    audit.executing()
+                    result, is_error = await _refresh_tool_logic(
+                        session, arguments, calls_before=calls_before)
                 case "write_memory":
+                    audit.executing()
                     result, is_error = await _write_memory_tool_logic(session, arguments)
                     # Logged here rather than inside the tool logic (which every
                     # other tool does for itself) because that logic has five
@@ -2687,6 +2832,7 @@ class ToolExecutor:
                     # in the logs.
                     session.log_tool_response(session.tool_name(name), result)
                 case _:
+                    audit.end("rejected", "unknown_tool")
                     return (f"Unknown tool: {name}", True)
         except LMUnreachable as e:
             # The LM backend (e.g. the openai-oauth proxy, or its ChatGPT
@@ -2699,6 +2845,7 @@ class ToolExecutor:
             # directly (see driver_api._api_loop).
             session.settle_quit(ResourceUnavailable(detail=str(e)))
             session.log_tool_response(session.tool_name(name), f"LM UNREACHABLE: {e}")
+            audit.end("error", "lm_unreachable")
             return (str(e), True)
         except SessionQuit as e:
             # An interaction fork launched from inside this tool call stopped
@@ -2712,8 +2859,10 @@ class ToolExecutor:
             session.settle_quit(e.quit_info)
             session.log_tool_response(session.tool_name(name),
                                       f"{e.quit_info.reason}: {e}")
+            audit.end("error", "session_quit")
             return (str(e), True)
         except (ConnectionError, EOFError):
+            audit.end("cancelled", "connection_lost")
             raise asyncio.CancelledError("connection lost")
         except Exception as e:
             msg = f"UNEXPECTED ERROR: {type(e).__name__}: {e}"
@@ -2724,6 +2873,7 @@ class ToolExecutor:
             # terminal quit_info, which check_budget() honours, instead of taking
             # the whole single-process host down with every concurrent proof on it.
             session.settle_quit(TechnicalFailure(detail=msg))
+            audit.end("error", "technical_failure")
             return (msg, True)
 
         if name == "query" and not is_error:
@@ -2758,15 +2908,102 @@ def _create_mcp_server(session: Session) -> MCPServer:
             bind_session_context(session)
             perm_error = _check_tool_permission(session, name)
             if perm_error:
+                ToolAudit(session, "mcp", name).end("rejected", "permission")
                 result, is_error = perm_error, True
             else:
                 result, is_error = await executor.execute(name, arguments)
-            return {"content": [{"type": "text", "text": result}], "is_error": is_error}
+            content = [{"type": "text", "text": result}]
+            if status := _refresh_status(session):
+                content.append({"type": "text", "text": status})
+            return {"content": content, "is_error": is_error}
         return call
 
+    schemas = _tool_schemas_for(session)
     tools = [SdkMcpTool(name, t["description"], t["schema"], handler(name), t["annotations"])
-             for name, t in _tool_schemas_for(session).items()]
-    return create_sdk_mcp_server(f"proof-{id(session)}", tools=tools)["instance"]
+             for name, t in schemas.items()]
+    server = create_sdk_mcp_server(f"proof-{id(session)}", tools=tools)["instance"]
+    # The SDK validates before entering our handler. Adapt only edit input
+    # and keep the SDK's validator, permissions and advertised schemas intact.
+    entry = server.get_request_handler("tools/call")
+    assert entry is not None
+    edit_schema = schemas[TOOL_EDIT]["schema"]
+    flat = "$defs" not in edit_schema
+    batch_schema = edit_schema.get("properties", {}).get("edits")
+    single = (dict(batch_schema["items"], **{"$defs": edit_schema.get("$defs", {})})
+              if batch_schema else edit_schema)
+    validator = Draft202012Validator(single)
+
+    def normalize_item(item: _BatchItem, reserved: set[str] | None = None) -> dict:
+        raw = item.args
+        try:
+            normalized = normalize_edit(session, raw, flat=flat, reserved=reserved)
+        except ArgumentError:
+            if raw.get("action") == "amend":
+                raise
+            normalized = None
+        if raw.get("action") != "amend" and (
+                normalized is None or not validator.is_valid(normalized)):
+            normalized = normalize_edit(session, raw, flat=flat, skipped=item.skipped,
+                                        sdk_schema=edit_schema, reserved=reserved)
+        return normalized
+
+    async def call_with_normalized_edit(ctx, params):
+        raw = params.arguments
+        if params.name != TOOL_EDIT or not raw:
+            return await entry.handler(ctx, params)
+
+        def reject(text):
+            return CallToolResult(is_error=True, content=[TextContent(type="text", text=text)])
+
+        if _find_lone_surrogate(raw):
+            return reject("Input validation error: argument text contains an unpaired UTF-16 surrogate.")
+        items = None
+        skipped: list[SkippedSubtree] = []
+        if "edits" in raw and batch_schema:
+            if set(raw) != {"edits"} or not isinstance(raw["edits"], list) or not raw["edits"]:
+                return reject("Supply either a single edit or a non-empty edits array.")
+            # Keep rejected items in the receipt, while the SDK validates
+            # every edit that can actually run. Never synthesize a fake edit.
+            items = _batch_items(raw["edits"])
+            valid = []
+            reserved: set[str] = set()
+            for item in items:
+                if item.error:
+                    continue
+                try:
+                    normalized = normalize_item(item, reserved)
+                except ArgumentError as e:
+                    item.error = str(e)
+                    continue
+                error = next(validator.iter_errors(normalized), None)
+                if error is not None:
+                    item.error = error.message
+                    continue
+                item.args = normalized
+                valid.append(normalized)
+            if not valid:
+                return reject("\n".join(f"[{i}] failed — {v.error}" for i, v in enumerate(items, 1)))
+            args = {"edits": valid}
+        else:
+            try:
+                args = normalize_item(_BatchItem(raw, skipped))
+            except ArgumentError as e:
+                return reject(str(e))
+            if batch_schema:
+                error = next(validator.iter_errors(args), None)
+                if error is not None:
+                    return reject(error.message)
+
+        token = _mcp_edit_input.set((session, raw, skipped))
+        batch_token = _mcp_batch.set((session, items) if items else None)
+        try:
+            return await entry.handler(ctx, params.model_copy(update={"arguments": args}))
+        finally:
+            _mcp_batch.reset(batch_token)
+            _mcp_edit_input.reset(token)
+
+    server.add_request_handler("tools/call", entry.params_type, call_with_normalized_edit)
+    return server
 
 
 # ============================================================================

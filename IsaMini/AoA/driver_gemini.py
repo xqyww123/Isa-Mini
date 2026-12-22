@@ -24,6 +24,8 @@ from .mcp_http_server import _flatten_edit_schema
 class GeminiProvider(Provider):
     """Provider for Google Gemini models."""
 
+    counts_requests = True
+
     _CONTEXT_WINDOWS: dict[str, int] = {
         "gemini-2.5-pro": 1_048_576,
         "gemini-2.5-flash": 1_048_576,
@@ -92,6 +94,7 @@ class GeminiProvider(Provider):
         config = genai_types.GenerateContentConfig(**config_kwargs)
 
         try:
+            self._record_request()
             stream = await self._async_models.generate_content_stream(
                 model=self._model, contents=merged, config=config)
         except genai_errors.ClientError as e:

@@ -126,6 +126,24 @@ class StdTask(Task):
                     "under `global`, then dispatch a sub-agent to prove it.\n")
         return "if a needed lemma truly does not exist, prove it as a `Have` node under `global`.\n"
 
+    @staticmethod
+    def _proof_guidance(can_delegate: bool) -> str:
+        guidance = (
+            "Proof construction\n"
+            "- In each edit, provide as much of the proof tree as you can confidently "
+            "formalize, including nested subproofs.\n"
+            "- Submit multiple independent edits in the same response whenever possible.\n"
+            "- Leave holes only when you need feedback from the proof system or further "
+            "mathematical reasoning.\n"
+        )
+        if can_delegate:
+            guidance += (
+                "\nDelegation\n"
+                "- Delegate a subproblem when solving it would substantially distract you "
+                "from your main line of reasoning.\n"
+            )
+        return guidance
+
     def _build_system_prompt(self, role: Role_Major | Role_Worker, session: Session) -> str:
         """The system prompt for the role: its body, with task_system's words after
         the body's first paragraph, then the tool list."""
@@ -163,59 +181,42 @@ class StdTask(Task):
             "retrieve saved proof experiences (strategies) relevant to your goal.\n"
             if session.enable_read_memory else "")
         t = self.task_system(role)
+        can_delegate = session._can_offer_dispatch_tools()
+        proof_guidance = self._proof_guidance(can_delegate)
         if isinstance(role, Role_Major):
-            # The main agent's job is to formalize a PLAN (BFS skeleton + delegate),
-            # not to prove stepwise. The worker gets its own structured body (intro +
-            # shared declarative-style guidance + points). Gate-aware lemma step: when
-            # the global-lemma gate is on, steer to declare-then-delegate; otherwise
-            # keep the legacy prove-under-global.
+            by_whom = " (by you or your sub-agents)" if can_delegate else ""
             lemma_step = ("declare it as a `Have` under `global`, then dispatch a "
                           "sub-agent to prove it"
                           if session.gate_global_lemma_proofs
                           else "prove it as a `Have` under `global`")
             body = (
-                "You are a formal theorem-proving agent. Your first job is not to prove the "
-                "goal step by step — it is to formalize a *plan* for the proof. The MCP tools "
-                "below are the medium in which you write that plan; the goal and the current "
-                "(incomplete) plan are in `./proof.yaml`.\n"
+                "You are a formal theorem-proving agent. The goal and the current "
+                "(incomplete) proof are in `./proof.yaml`.\n"
                 + t +
                 "\n"
-                "Work breadth-first:\n"
-                "1. Formalize the top-level structure first — decompose the goal into a few "
-                "subgoals / intermediate lemmas (`Have`, `Suffices`, case splits), leaving each "
-                "proof as a hole. Don't dive into any single branch.\n"
-                "2. Refine one layer at a time, leaving deeper holes as you go.\n"
-                f"3. Delegate — call `{session.tool_name(TOOL_SUBAGENT)}` on each non-trivial "
-                "subgoal or lemma instead of working it out yourself.\n"
-                f"4. If you need a background lemma, `{session.tool_name(TOOL_SEARCH)}` for it "
+                + proof_guidance +
+                "\n"
+                f"If you need a background lemma, `{session.tool_name(TOOL_SEARCH)}` for it "
                 f"first; if it truly doesn't exist, {lemma_step}.\n"
                 "\n"
                 + (experience_hint + "\n" if experience_hint else "")
                 + declarative_style +
                 "\n"
-                "Holes are expected:\n"
-                "- Declaring structure and leaving holes is good — move on, don't grind.\n"
-                "- An unproved goal shows as `Unfinished Proof`, not an error — that's expected; "
-                "don't rush to close holes depth-first.\n"
-                "\n"
                 "Also:\n"
                 "- " + report_line +
                 "- Be concise in text output.\n"
-                "- Done when every hole is discharged (by you or your sub-agents) and no errors remain.\n"
+                f"- Done when every hole is discharged{by_whom} and no errors remain.\n"
             )
         else:
-            # The worker is handed one specific goal to prove (the planner already laid
-            # out the surrounding skeleton). Structured as intro + the shared
-            # declarative-style guidance + the remaining points concatenated directly.
             body = (
                 "You are a formal theorem-proving agent. You have been handed a specific "
                 "goal to prove; it and the current (incomplete) proof are in `./proof.yaml`.\n"
                 + t +
                 "\n"
+                + proof_guidance +
+                "\n"
                 + declarative_style +
                 "\n"
-                "If a sub-part would derail your main line of reasoning, hand it to a "
-                f"sub-agent with `{session.tool_name(TOOL_SUBAGENT)}` rather than proving it inline.\n"
                 "The goal may rely on background lemmas that are not yet available. "
                 f"Search for them with `{session.tool_name(TOOL_SEARCH)}` first; "
                 + self._lemma_guidance(role, session)
@@ -224,6 +225,9 @@ class StdTask(Task):
                 "Be concise in text output.\n"
                 "Continue until the goal is fully proved and no errors remain.\n"
             )
+        request_line = (
+            f"- {session.tool_name(TOOL_REQUEST_LEMMAS)}: {config.request_tool_description()}\n"
+            if can_delegate or isinstance(role, Role_Worker) else "")
         PROMPT = (
                 body +
                 "\n"
@@ -235,7 +239,7 @@ class StdTask(Task):
                 + "; also help you understand unfamiliar terms\n"
                 f"- {session.tool_name(TOOL_READ)}: Recall proof state from `proof.yaml`. Use only when you have lost track.\n"
                 f"- {session.tool_name(TOOL_RECALL_REMOVED)}: Browse deleted proof steps that were archived before removal.\n"
-                f"- {session.tool_name(TOOL_REQUEST_LEMMAS)}: {config.request_tool_description()}\n"
+                + request_line +
                 f"- {session.tool_name(TOOL_REFRESH)}: Reset the conversation and start over (the proof tree is kept). "
                 "Write a briefing for your future self in `briefing` — it becomes your only memory. "
                 "Use when your edits keep failing.\n"
@@ -246,12 +250,11 @@ class StdTask(Task):
             parts.append(
                 f"- {session.tool_name(TOOL_REPORT)}: Report that the goal is unprovable (refute) or that you give up (surrender)\n"
             )
-        # subagent/cancel_subagent are dispatch tools: the major and the workers (which
-        # may delegate nested sub-goals) both dispatch.
-        parts.append(
-            f"- {session.tool_name(TOOL_SUBAGENT)}: Launch a sub-agent to prove a subgoal whose proof would derail your main line of reasoning.{config.subagent_cost_caution()}\n"
-            f"- {session.tool_name(TOOL_CLOSE_SUBAGENT)}: Cancel and remove a sub-agent you dispatched (the sub-agent is terminated; to resume it instead, call `subagent` again).\n"
-        )
+        if can_delegate:
+            parts.append(
+                f"- {session.tool_name(TOOL_SUBAGENT)}: Launch a sub-agent to prove a subgoal.{config.subagent_cost_caution()}\n"
+                f"- {session.tool_name(TOOL_CLOSE_SUBAGENT)}: Cancel and remove a sub-agent you dispatched (the sub-agent is terminated; to resume it instead, call `subagent` again).\n"
+            )
         # write_memory is gated by AoA_enable_write_memory (see Runtime); when
         # off it is absent from the advertised tools, so it must not be listed
         # here either.
@@ -263,6 +266,11 @@ class StdTask(Task):
 
     async def _compute_initial_prompt_base(self, role: Role_Major | Role_Worker, session: Session, has_system: bool) -> str:
         """The framework's initial message for the role; has_system as in initial_prompt."""
+        instructions = "" if has_system else (
+            f"Analyze the proof goal and complete it using tools `{session.tool_name(TOOL_EDIT)}` and `{session.tool_name(TOOL_DELETE)}`.\n"
+            "Continue building the proof until no error remains.\n\n"
+            + self._proof_guidance(session._can_offer_dispatch_tools()) + "\n"
+        )
         if isinstance(role, Role_Worker):
             target = role.target
             if isinstance(target, Have):
@@ -291,8 +299,7 @@ class StdTask(Task):
                 return (
                     header + guidance
                     + "The proof state is in `proof.yaml` — read it to see the goal and current proof.\n"
-                    f"Analyze the proof goal, plan a proof, and complete it using tools `{session.tool_name(TOOL_EDIT)}` and `{session.tool_name(TOOL_DELETE)}`.\n"
-                    "Continue building the proof until no error remains.\n"
+                    + instructions +
                     "If the goal itself looks flawed or unprovable, or you want to "
                     f"give up — report it with `{session.tool_name(TOOL_REPORT)}`."
                 )
@@ -311,9 +318,7 @@ class StdTask(Task):
             )
             return (
                 "An incomplete proof is provided in `proof.yaml` — read it to see the goal and current proof.\n"
-                f"Analyze the proof goal, plan a proof, and complete it using tools `{session.tool_name(TOOL_EDIT)}` and `{session.tool_name(TOOL_DELETE)}`.\n"
-                "Continue building the proof until no error remains.\n"
-                f"{planner_hint}"
+                + instructions + planner_hint +
                 "A proof goal can be buggy and thus unprovable — "
                 f"call `{session.tool_name(TOOL_REPORT)}` with your analysis if you believe so."
             )

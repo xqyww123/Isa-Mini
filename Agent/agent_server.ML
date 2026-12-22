@@ -36,7 +36,7 @@ type states = Minilang.state Symtab.table
 
 type agent_cost = {input: int, cache_write: int, cache_read: int, output: int,
                    cost: real, tool_calls: int, isabelle_time: real, model_time: real,
-                   quota_wait_time: real}
+                   quota_wait_time: real, request_counts: int * int * int * int}
 val zero_cost: agent_cost
 
 (* The nine-field cost line, shared by the AoA-side tracing print (which appends
@@ -78,6 +78,11 @@ val method_error : exn -> 'a
    Thirteen unconditional Config.puts; the conditional
    `auto_interpret_for_embedding` put stays with the caller. *)
 val configure_for_minilang : Proof.context -> Proof.context
+val contextual_thms : Universal_Key.thm_uk_cache ->
+  (string list * string list * string list * string list * string list) option ->
+  Minilang.state -> (Universal_Key.universal_key * string) list
+val check_looping_rules : (state_id -> Minilang.state) -> state_id * string list * bool * string list ->
+  (int * string * (string * term) list) list
 
 (* The task of a call: a registered name and its payload in wire form
    (docs/USER_OPERATIONS.md, section 5.1).  The two built-in tasks; a plugin's
@@ -211,19 +216,19 @@ structure MiniLang_Agent_AoA : MINILANG_AGENT_AoA = struct
 type agent_cost = {
   input: int, cache_write: int, cache_read: int, output: int,
   cost: real, tool_calls: int, isabelle_time: real, model_time: real,
-  quota_wait_time: real
+  quota_wait_time: real, request_counts: int * int * int * int
 }
 
 val zero_cost : agent_cost = {
   input = 0, cache_write = 0, cache_read = 0, output = 0,
   cost = 0.0, tool_calls = 0, isabelle_time = 0.0, model_time = 0.0,
-  quota_wait_time = 0.0
+  quota_wait_time = 0.0, request_counts = (0, 0, 0, 0)
 }
 
 (* One definition for every cost print: phi's give-up path prints exactly this
    line; the AoA-side tracing line appends its locally-timed " time=" field. *)
 fun string_of_cost ({input, cache_write, cache_read, output, cost, tool_calls,
-                     isabelle_time, model_time, quota_wait_time} : agent_cost) =
+                     isabelle_time, model_time, quota_wait_time, ...} : agent_cost) =
   String.concat [
     "[AoA] input=", Int.toString input,
     " cache_write=", Int.toString cache_write,
@@ -1063,6 +1068,78 @@ fun decode_blob thy b64 =
             MessagePackBinIO.Unpack.unpackList (MiniLang_Agent.xcmd_unpacker thy))
       |> #1
 
+fun check_looping_rules get_state (state_id, fact_names, simplify_goal, premise_names) =
+  let
+    val s0 = get_state state_id
+    val ctxt = Minilang.context_of s0
+    val thy = Proof_Context.theory_of ctxt
+    val SOT = MiniLang_Agent.string_of_term ctxt
+    val facts_thms = map (fn name =>
+      the_default [] (try (MiniLang_Agent.read_thms ctxt) name)) fact_names
+    val search_terms =
+      (if simplify_goal then
+         [Logic.strip_imp_concl (Thm.prop_of (Minilang.leading_proof_sequent_of s0))]
+       else []) @ map Thm.prop_of (Minilang.resolve_simplify_premises ctxt premise_names)
+    (* For each fact, check if any simp rule loops *)
+    val results = map_index (fn (i, thms) =>
+      let val meta_rules = maps (Raw_Simplifier.mksimps ctxt) thms
+          val looping_rules = filter (fn meta_eq =>
+            Looping_Simp.simp_rule_may_loop
+              {only_check_local = false, ignore_cond = false, local_ignore_cond = true,
+               schematize_local_frees = false}
+              ctxt (Thm.prop_of meta_eq)
+          ) meta_rules
+      in
+        if null looping_rules then NONE
+        else
+          let (* Find matching subterms in target terms *)
+              val lhss = map_filter (fn rule =>
+                SOME (fst (Logic.dest_equals
+                  (Logic.strip_imp_concl (Thm.prop_of rule))))
+                handle TERM _ => NONE) looping_rules
+              val matches = distinct (fn (a, b) => Term.aconv (a, b))
+                (flat (map (fn lhs =>
+                  flat (map (PLPR_Pattern.find_matching_subterms thy [] lhs) search_terms)
+                ) lhss))
+              val rule_pretty = SOT (Thm.prop_of (hd thms))
+          in SOME (i, rule_pretty, map (fn t => (SOT t, t)) matches)
+          end
+      end) facts_thms
+  in map_filter I results end
+  handle Minilang.OPR_FAIL (Minilang.INVALID_OPR, msg) => error (RPC_Pretty.trim_markup msg)
+       | ERROR msg => error (String.concat ["Error: ", msg])
+
+(* ContextExtended adds these facts after enumeration.  Apply the live
+   theorem filters here too.  Enumeration reports the warnings once. *)
+fun contextual_thms cache filters s =
+  let
+    val ctxt = Minilang.context_of s
+    val context = Context.Proof ctxt
+    val matches =
+      (case filters of
+        NONE => K true
+      | SOME (exclude, terms, types, include_thys, names) =>
+          let
+            val name_ok = Context_Callbacks.mk_name_filter names
+            val (scope_ok, _) =
+              Context_Callbacks.mk_thm_scope_filter context context false exclude include_thys
+            val (ts, Ts, _) = Context_Callbacks.parse_patterns context (terms, types)
+            val prop_ok = Context_Callbacks.mk_prop_pattern_matcher ctxt ts Ts
+          in fn (display, thm) =>
+            name_ok display andalso
+            scope_ok (map #1 (#2 (Universal_Key.thm_constituents context thm))) andalso
+            prop_ok (Thm.full_prop_of thm)
+          end)
+    val resolve = Universal_Key.key_of_theorem (SOME cache) context
+    fun entry (name, _) =
+      let val (key, thm, _, _, display) = resolve name
+      in if matches (display, thm) then SOME (key, name) else NONE end
+  in
+    (case Minilang.leading_goal_data s of
+      (SOME ((_, facts), _), _) => map_filter entry facts
+    | (NONE, _) => [])
+  end
+
 (* raw_AoA: what it does and returns is in the signature comment above its declaration. *)
 fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations} (ctxt0, sequent0) =
   let open MessagePackBinIO.Pack MessagePackBinIO.Unpack Remote_Procedure_Calling
@@ -1712,19 +1789,19 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
         on_interrupt = Remote_Procedure_Calling.Reraise,
         arg_schema = unpackString,
         ret_schema = packList (packPair (Universal_Key.pack_universal_key, packString)),
-        function = (fn state_id =>
-          let val s = get_state state_id
-              val context = Context.Proof (Minilang.context_of s)
-              val (goal_opt, _) = Minilang.leading_goal_data s
-              val facts = case goal_opt of
-                  SOME ((_, facts), _) => facts
-                | NONE => []
-              val names = map fst facts
-              val entities = map Universal_Key.Named_Theorem names
-              val keys = map (Universal_Key.key_of (SOME thm_cache) context) entities
-           (* val _ = Semantic_Store.interpret_entities context entities
-              val _ = Semantic_Store.embed_entities context entities *)
-          in keys ~~ names end),
+        function = contextual_thms thm_cache NONE o get_state,
+        timeout = NONE
+      }
+
+      val filtered_contextual_thms_callback = {
+        name = \<^unchecked_name>\<open>IsaMini.filtered_contextual_thms\<close>,
+        on_interrupt = Remote_Procedure_Calling.Reraise,
+        arg_schema = unpackPair (unpackString, unpackTuple5
+          (unpackList unpackString, unpackList unpackString, unpackList unpackString,
+           unpackList unpackString, unpackList unpackString)),
+        ret_schema = #ret_schema contextual_thms_callback,
+        function = (fn (state_id, filters) =>
+          contextual_thms thm_cache (SOME filters) (get_state state_id)),
         timeout = NONE
       }
 
@@ -1758,53 +1835,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           packString,                                                    (* rule pretty-print *)
           packList (packPair (packString, MiniLang_Agent.pack_raw_term)) (* (pretty, raw_term) *)
         )),
-        function = (fn (state_id, fact_names, simplify_goal, premise_names) =>
-          let val s0 = get_state state_id
-              val ctxt = Minilang.context_of s0
-              val thy = Proof_Context.theory_of ctxt
-              val SOT = MiniLang_Agent.string_of_term ctxt
-
-              (* Resolve fact names to thms (supports [where ...] attributes) *)
-              val facts_thms = map (fn name =>
-                the_default [] (try (MiniLang_Agent.read_thms ctxt) name)) fact_names
-
-              (* Get target terms to search in *)
-              val st = Minilang.leading_proof_sequent_of s0
-              val goal_prop = Thm.prop_of st
-              val goal_concl = Logic.strip_imp_concl goal_prop
-              val prem_terms =
-                flat (map (fn name =>
-                  map Thm.prop_of (the_default [] (try (Proof_Context.get_thms ctxt) name))) premise_names)
-              val search_terms =
-                (if simplify_goal then [goal_concl] else []) @ prem_terms
-
-              (* For each fact, check if any simp rule loops *)
-              val results = map_index (fn (i, thms) =>
-                let val meta_rules = maps (Raw_Simplifier.mksimps ctxt) thms
-                    val looping_rules = filter (fn meta_eq =>
-                      Looping_Simp.simp_rule_may_loop
-                        {only_check_local = false, ignore_cond = false, local_ignore_cond = true,
-                         schematize_local_frees = false}
-                        ctxt (Thm.prop_of meta_eq)
-                    ) meta_rules
-                in
-                  if null looping_rules then NONE
-                  else
-                    let (* Find matching subterms in target terms *)
-                        val lhss = map_filter (fn rule =>
-                          SOME (fst (Logic.dest_equals
-                            (Logic.strip_imp_concl (Thm.prop_of rule))))
-                          handle TERM _ => NONE) looping_rules
-                        val matches = distinct (fn (a, b) => Term.aconv (a, b))
-                          (flat (map (fn lhs =>
-                            flat (map (PLPR_Pattern.find_matching_subterms thy [] lhs) search_terms)
-                          ) lhss))
-                        val rule_pretty = SOT (Thm.prop_of (hd thms))
-                    in SOME (i, rule_pretty, map (fn t => (SOT t, t)) matches)
-                    end
-                end) facts_thms
-          in map_filter I results
-          end handle ERROR msg => error (String.concat ["Error: ", msg])),
+        function = check_looping_rules get_state,
         timeout = NONE
       }
 
@@ -1861,10 +1892,10 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           unpackString,                                 (* target term *)
           unpackList (unpackOption unpackString),       (* vars (opt_var_names) *)
           unpackList unpackString,                      (* arbitrary (term strings, expected Free) *)
-          unpackOption unpackString                     (* rule name *)
+          unpackOption unpackString                     (* rule source *)
         ),
         ret_schema = analyze_ret_schema,
-        function = (fn (state_id, target, _, arbitrary, rule_name_opt) =>
+        function = (fn (state_id, target, _, arbitrary, rule_src_opt) =>
           let val s0 = get_state state_id
               val ctxt = Minilang.context_of s0
               val sot = MiniLang_Agent.string_of_term ctxt
@@ -1874,7 +1905,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                                        | x => error ("The `arbitrary` argument must be variables, \
                                                      \but (" ^ sot x ^ ") is given.")) arbitrary_terms
               val opt_rule = Option.map
-                 (fn nm => [Proof_Context.get_thm ctxt nm]) rule_name_opt
+                 (single o MiniLang_Agent.read_single_rule ctxt) rule_src_opt
               (* Candidate IH facts: in-scope local facts whose proposition
                * mentions the induction target ∪ `arbitrary` vars. Read straight
                * from the leading goal's `local_facts`, which already carries one
@@ -1928,11 +1959,11 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           unpackOption unpackString
         ),
         ret_schema = analyze_ret_schema,
-        function = (fn (state_id, target, _, rule_name_opt) =>
+        function = (fn (state_id, target, _, rule_src_opt) =>
           let val s0 = get_state state_id
               val ctxt = Minilang.context_of s0
               val target_term = MiniLang_Agent.read_term ctxt target
-              val opt_rule = Option.map (Proof_Context.get_thm ctxt) rule_name_opt
+              val opt_rule = Option.map (MiniLang_Agent.read_single_rule ctxt) rule_src_opt
           in ([], [], format_analysis ctxt (Minilang.analyze_case_split s0 target_term opt_rule))
           end handle ERROR msg => analyze_error "analyze_case_split" msg
                    | TERM (msg, _) => analyze_error "analyze_case_split" msg
@@ -1941,30 +1972,30 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
       }
 
       (* Pre-flight validation for schematic-variable instantiation of an
-       * induction / case-split rule. Takes the rule name and a list of
-       * (var_name, term_string) pairs; attempts the structured
-       * instantiation via Rule_Insts.where_rule (with show_sorts enabled
-       * for informative error messages). Returns NONE on success, or
-       * SOME error_msg on failure. *)
+       * induction / case-split rule. Read the final source exactly as in
+       * check_command. Older clients supply separate instantiations. *)
       val validate_instantiation_callback = {
         name = \<^unchecked_name>\<open>IsaMini.validate_instantiation\<close>,
         on_interrupt = Remote_Procedure_Calling.Reraise,
         arg_schema = unpackTuple3 (
           unpackString,                                 (* state_id *)
-          unpackString,                                 (* rule name *)
+          unpackString,                                 (* rule source *)
           unpackList (unpackPair (unpackString, unpackString)) (* (var, term) instantiations *)
         ),
         ret_schema = packOption packString,
-        function = (fn (state_id, rule_name, insts) =>
+        function = (fn (state_id, rule_src, insts) =>
           let val s0 = get_state state_id
               val ctxt = Minilang.context_of s0
                          |> Config.put show_sorts true
-              val raw_rule = Proof_Context.get_thm ctxt rule_name
-              val raw_insts =
-                map (fn (v, t) => ((Minilang_Aux.parse_var v, Position.none), t)) insts
-          in
-            (Rule_Insts.where_rule ctxt raw_insts [] raw_rule; NONE)
-            handle ERROR msg => SOME msg
+              fun validate () =
+                let val rule = MiniLang_Agent.read_single_rule ctxt rule_src
+                    fun inst (v, t) = ((Minilang_Aux.parse_var v, Position.none), t)
+                in if null insts then NONE
+                   else (Rule_Insts.where_rule ctxt (map inst insts) [] rule; NONE)
+                end
+          in \<^try>\<open>validate ()
+               catch ERROR msg => SOME (RPC_Pretty.trim_markup msg)
+                   | exn => SOME (RPC_Pretty.trim_markup (Runtime.exn_message exn))\<close>
           end),
         timeout = NONE
       }
@@ -2002,7 +2033,18 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
          docs/TACTIC_DESIGN.md), never the store's enumeration (which keeps
          every method outside Main). *)
       val entity_callbacks = Semantic_Store.make_entity_callbacks (Context.Proof ctxt) (K false) au
+      (* Keep the ten stats slots below compatible with older Python hosts.
+         Requests, retries, responses and usage records are unknown until reported. *)
+      val request_counts = Unsynchronized.ref (~1, ~1, ~1, ~1)
       val framework_callbacks = [
+          mk_callback {
+            name = \<^unchecked_name>\<open>IsaMini.request_counts\<close>,
+            on_interrupt = Remote_Procedure_Calling.Reraise,
+            arg_schema = unpackTuple4 (unpackInt, unpackInt, unpackInt, unpackInt),
+            ret_schema = packUnit,
+            function = (fn counts => request_counts := counts),
+            timeout = NONE
+          },
           mk_callback proof_opr_callback,
           mk_callback reset_state_callback,
           mk_callback set_replay_mode_callback,
@@ -2025,6 +2067,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           mk_callback validate_instantiation_callback,
           mk_callback validate_inst_var_callback,
           mk_callback contextual_thms_callback,
+          mk_callback filtered_contextual_thms_callback,
           mk_callback fact_propositions_callback,
           mk_callback validate_prove_in_time_callback,
           mk_callback check_looping_rules_callback,
@@ -2111,7 +2154,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
       val agent_cost : agent_cost =
         {input=input, cache_write=cache_write, cache_read=cache_read, output=output,
          cost=cost, tool_calls=tool_calls, isabelle_time=isabelle_time, model_time=model_time,
-         quota_wait_time=quota_wait_time}
+         quota_wait_time=quota_wait_time, request_counts= !request_counts}
       (* tracing, per the §6.2 channel table (round-3 review PC-2, author ruling a) *)
       val _ = tracing (string_of_cost agent_cost ^ " time=" ^ Time.toString elapsed ^ "s")
    in case s1o

@@ -62,13 +62,14 @@ datatype ('term, 'thm, 'fact) command =
   | SPECIALIZE of string (*result name*)
               * ('term, 'fact) extended_fact (*rule*)
               * (string * 'term) list (*instantiations: var_name * term*)
-              * ('term, 'fact) extended_fact list (*facts to discharge*)
+              * ('term, 'fact) extended_fact option list (*NONE skips one premise*)
   | CHAINING of string option (*optional name; auto-generated if NONE*)
               * ('term, 'fact) extended_fact list (*facts to chain*)
   | DEFINE   of string (*function name*)
               * string option (*type expression, NONE = let Isabelle infer*)
               * string list (*equation clauses*)
               * string list (*BY_METRIC measures, [] = none*)
+  | BIND_CASE of string
   | SKIP
   | CONTRADICTION of string (*hypothesis_binding_name*)
   | SETUP_REWRITING of string (*name, from Python*)
@@ -175,6 +176,7 @@ val read_prop : Proof.context -> string -> term
 val read_prop_schematic : Proof.context -> string -> term
 val read_props : Proof.context -> string list -> term list
 val read_thms : Proof.context -> string -> thm list
+val read_single_rule : Proof.context -> string -> thm
 val read_method_text : Proof.context -> string -> Method.text
 val check_authored_props : Proof.context -> string list -> string list -> unit
 val check_authored_terms : Proof.context -> string list -> string list -> unit
@@ -268,13 +270,14 @@ datatype ('term, 'thm, 'fact) command =
   | SPECIALIZE of string (*result name*)
               * ('term, 'fact) extended_fact (*rule*)
               * (string * 'term) list (*instantiations: var_name * term*)
-              * ('term, 'fact) extended_fact list (*facts to discharge*)
+              * ('term, 'fact) extended_fact option list (*NONE skips one premise*)
   | CHAINING of string option (*optional name; auto-generated if NONE*)
               * ('term, 'fact) extended_fact list (*facts to chain*)
   | DEFINE   of string (*function name*)
               * string option (*type expression, NONE = let Isabelle infer*)
               * string list (*equation clauses*)
               * string list (*BY_METRIC measures, [] = none*)
+  | BIND_CASE of string
   | SKIP
   | CONTRADICTION of string (*hypothesis_binding_name*)
   | SETUP_REWRITING of string (*name, from Python*)
@@ -552,8 +555,7 @@ fun extract_leading_ex_types goal =
 (* Extract types from the leading goal of a state *)
 fun get_witness_types s =
   let val st = Minilang.leading_proof_sequent_of s
-      val goal = Thm.major_prem_of st
-   in extract_leading_ex_types goal
+   in if Thm.no_prems st then [] else extract_leading_ex_types (Thm.major_prem_of st)
   end
 
 (* Resolve the state an Intro should introduce from. If the leading goal
@@ -982,6 +984,20 @@ fun AUTO_SIMPLIFY
           (* Store the prem_terms for later use *)
           val _ = prems_before_ref := prem_terms
 
+          (* A literal premiseN(i) can shadow a new group's displayed member.
+             Reserve those bases and all provided names, including later ones. *)
+          val ((_, visible), _) = Minilang.context_of_leading_goal (Minilang.print_state s)
+          val reserved = Symtab.make_set (map Minilang_Aux.base_name
+            (map fst visible @ map #external_name provided_prem_names))
+          val facts = Proof_Context.facts_of ctxt
+          fun fresh i =
+            let val name = "premise" ^ string_of_int i
+            in
+              if Symtab.defined reserved name orelse Facts.defined facts (Facts.intern facts name)
+              then fresh (i + 1)
+              else (name, i + 1)
+            end
+
           (* Use fold_map to thread counter through all premises. *)
           val (names, final_counter) = fold_map (fn prem_term => fn counter_val =>
             case find_first (fn {internal_term, ...} => internal_term aconv prem_term)
@@ -991,11 +1007,7 @@ fun AUTO_SIMPLIFY
                     val base = Minilang_Aux.base_name external_name
                 in (base, counter_val)
                 end
-            | NONE =>
-                (* Auto-generate name using counter *)
-                let val name = "premise" ^ string_of_int counter_val
-                in (name, counter_val + 1)
-                end
+            | NONE => fresh counter_val
           ) prem_terms counter_start
         in
           (names, final_counter)
@@ -1004,14 +1016,15 @@ fun AUTO_SIMPLIFY
     (* Execute SIMPLIFY with both naming functions - call operation *)
     val simplify_timeout = SOME (Time.fromSeconds (Config.get ctxt Pre_Simproc.simplify_timeout_seconds))
 
-    (* Build targeted simprocs from user-selected targets.
-       Check for stale targets: if a target term no longer exists in the goal,
-       discard that rule and report. *)
-    val thy = Proof_Context.theory_of ctxt
-    val goal_term = Thm.prop_of (Minilang.leading_proof_sequent_of s)
+    (* A target can occur only in a selected premise. Discard a rule if
+       any of its targets has disappeared from the requested scope. *)
+    val search_terms =
+      if null targeted_thms then []
+      else (if simplify_goal then [Thm.prop_of (Minilang.leading_proof_sequent_of s)] else []) @
+        map Thm.prop_of (Minilang.resolve_simplify_premises ctxt premise_names)
     val (valid_targeted, stale_targeted) =
       List.partition (fn (_, targets) =>
-        forall (fn tgt => Term.exists_subterm (fn t => Term.aconv (t, tgt)) goal_term) targets
+        forall (fn tgt => exists (Term.exists_subterm (fn t => Term.aconv (t, tgt))) search_terms) targets
       ) targeted_thms
     val targeted_simprocs = Minilang.thms_to_targeted_simprocs ctxt valid_targeted
 
@@ -1564,6 +1577,24 @@ fun reject_shared_schematics name subgoals =
         \be left in at most one subgoal, so this step is rejected.")
   end
 
+(* The conclusion may introduce more premises than the explicit assumes.
+   Give those slots local names independent of the session's replay counter. *)
+fun name_suffices_prems ctxt slots =
+  let
+    val reserved = Symtab.make_set (map_filter I slots)
+    val facts = Proof_Context.facts_of ctxt
+    fun fresh i =
+      let val name = "suffices_premise" ^ string_of_int i
+          val internal = Facts.intern facts name
+      in
+        if Symtab.defined reserved name orelse Minilang_Aux.variant_factname ctxt internal <> internal
+        then fresh (i + 1)
+        else (name, i + 1)
+      end
+    fun assign (SOME name) i = (name, i)
+      | assign NONE i = fresh i
+  in fst (fold_map assign slots 0) end
+
 fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
   case cmd of
       SIMPLIFY (simp_facts_with_targets, use_system_simps, premise_names, simplify_goal, user_bindings_opt) =>
@@ -1722,7 +1753,7 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
                         ; reject_stray_assumption_frees "Suffices"
                             (Minilang.context_of s) (goal_intro_var_names s) fixes'
                             (conclusion :: map snd assumes)
-                        ; Minilang.SUFFICES fixes' named_assumes shows s ))
+                        ; Minilang.SUFFICES_named name_suffices_prems fixes' named_assumes shows s ))
         end
     | OBTAIN (vars, constraints) =>
         let val named_constraints = map (fn (SOME name, goal) =>
@@ -1798,15 +1829,25 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
               raise Minilang.OPR_FAIL (Minilang.PROOF_FAIL,
                 "Automatic proof fails. The goal is non-trivial and a step-by-step proof is required."))
 
-          (*The limits wrap the whole operation: APPLY's own timeout is wall
-            clock only, so it gets none.*)
+          (* APPLY also succeeds on partial progress. Its first Goals reports
+             exactly the replacements for the selected goal, before maintain
+             advances the enclosing block. Publish nothing on a failed probe:
+             LIVE must search from s_resolved, REPLAY must fail. *)
           fun try_cached_apply (prf, times) =
-            let val s' = Thread_CPU.apply (embedded_replay_limits times)
-                           (Minilang.APPLY NONE [] (read_method_text ctxt_r prf))
-                           s_resolved
-                val _ = Minilang.get_reporter ()
-                          (Minilang.Internal (Minilang.SH_PRF (prf, times)))
-            in s' end
+            let
+              val apply_method = Minilang.APPLY NONE [] (read_method_text ctxt_r prf)
+              val (s', msgs) = Minilang.record_reporter
+                (Thread_CPU.apply (embedded_replay_limits times) apply_method) s_resolved
+              val report = Minilang.get_reporter ()
+            in
+              (case get_first (fn Minilang.Goals gs => SOME gs | _ => NONE) msgs of
+                SOME [] =>
+                  (List.app report msgs;
+                   report (Minilang.Internal (Minilang.SH_PRF (prf, times)));
+                   s')
+              | _ => raise Minilang.OPR_FAIL (Minilang.PROOF_FAIL,
+                  "Cached proof did not close the selected goal"))
+            end
 
         in case (cached_proof, exec_mode) of
             (SOME (prf, times), _) =>
@@ -1836,7 +1877,14 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
     | SPECIALIZE (name, rule_fact, insts, discharge_facts) =>
         let val ctxt = Minilang.context_of s
             val rule_thms = resolve_to_thms exec_mode ctxt [rule_fact]
-            val discharge_thms = resolve_to_thms exec_mode ctxt discharge_facts
+            (* As in resolve_to_thms, evaluate groups in the final context,
+               keeping each skipped premise as one slot. *)
+            fun resolve NONE = pair NONE
+              | resolve (SOME fact) = apfst SOME o pre_resolve_fact exec_mode fact
+            val (refs, fact_ctxt) = fold_map resolve discharge_facts ctxt
+            fun expand NONE = [NONE]
+              | expand (SOME fref) = map SOME (Attrib.eval_thms fact_ctxt [fref])
+            val discharge_thms = maps expand refs
             val insts' = map (fn (n, tm) =>
               if String.isPrefix "?" n then
                 case Lexicon.read_variable n of
@@ -1845,7 +1893,7 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
                             "Specialize: cannot parse variable name " ^ quote n)
               else (Minilang_Aux.VN_Name n, tm)) insts
             val facts_before = Minilang.get_local_facts s
-            val s' = Minilang.SPECIALIZE'' (SOME name) rule_thms (insts', []) discharge_thms s
+            val s' = Minilang.SPECIALIZE_slots (SOME name) rule_thms (insts', []) discharge_thms s
                      handle ERROR msg => raise Minilang.OPR_FAIL (Minilang.INVALID_OPR,
                                RPC_Pretty.trim_markup msg)
             val facts_after = Minilang.get_local_facts s'
@@ -1938,6 +1986,7 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
           val _ = Minilang.get_reporter ()
                     (Minilang.Internal (DEFINE_RESULT (name, ty_str)))
         in s' end
+    | BIND_CASE name => Minilang.BIND_CASE name s
     | SKIP => s
     | CONTRADICTION hyp_name =>
         let
@@ -2150,6 +2199,7 @@ fun check_extended_fact _ ctxt (FactByName name) =
 in
 
 val read_thms = read_thms
+fun read_single_rule ctxt src = chk_single ctxt (SOME src) (read_thms ctxt src)
 
 fun check_command_i s (SIMPLIFY (facts_with_targets, use_sys, prems, simp_goal, bindings_opt)) =
       let val ctxt = Minilang.context_of s
@@ -2215,7 +2265,7 @@ fun check_command_i s (SIMPLIFY (facts_with_targets, use_sys, prems, simp_goal, 
       end
   | check_command_i s (CASE_SPLIT (target, vars, rule, no_simp, insts)) =
       let val ctxt = Minilang.context_of s
-          val rule' = Option.map (chk_single ctxt rule o read_thms ctxt) rule
+          val rule' = Option.map (read_single_rule ctxt) rule
           val _ = Agent_Hint.check_thms ctxt (the_list rule')
           val target' = read_term ctxt target
           val _ = Agent_Hint.check_term ctxt target'
@@ -2229,7 +2279,7 @@ fun check_command_i s (SIMPLIFY (facts_with_targets, use_sys, prems, simp_goal, 
           val _ = reject_undeclared_frees "Induction" "induction target" s [target']
           val _ = reject_undeclared_frees "Induction"
                     "generalized (arbitrary) variables" s arbitrary'
-          val rule' = Option.map (chk_single ctxt rule o read_thms ctxt) rule
+          val rule' = Option.map (read_single_rule ctxt) rule
           val _ = Agent_Hint.check_thms ctxt (the_list rule')
           (* Parse each facts_to_generalize name string into a
            * Facts.ref (via the standard Parse.thm path). Supports
@@ -2273,13 +2323,19 @@ fun check_command_i s (SIMPLIFY (facts_with_targets, use_sys, prems, simp_goal, 
       in SPECIALIZE (name,
                      check_extended_fact s ctxt rule_fact,
                      names ~~ terms,
-                     map (check_extended_fact s ctxt) discharge_facts)
+                     map (Option.map (check_extended_fact s ctxt)) discharge_facts)
       end
   | check_command_i s (CHAINING (name_opt, facts)) =
       let val ctxt = Minilang.context_of s
       in CHAINING (name_opt, map (check_extended_fact s ctxt) facts) end
   | check_command_i _ (DEFINE d) = DEFINE d
     (* strings passthrough — Minilang.FUN'' parses them internally *)
+  | check_command_i _ (BIND_CASE name) =
+      (case read_fact name of
+         (Facts.Named ((n, _), NONE), []) =>
+           if n = name andalso not (Long_Name.is_qualified n) then BIND_CASE n
+           else error "Expected a simple case premise name"
+       | _ => error "Expected a case premise name without selectors or attributes")
   | check_command_i _ SKIP = SKIP
   | check_command_i _ (CONTRADICTION hyp) = CONTRADICTION hyp
   | check_command_i _ (SETUP_REWRITING data) = SETUP_REWRITING data

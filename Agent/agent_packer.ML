@@ -169,7 +169,7 @@ fun xcmd_unpacker thy =
                         unpackString,
                         unpack_extended_fact,
                         unpackList (unpackPair (unpackString, unpackString)),
-                        unpackList unpack_extended_fact)
+                        unpackList (unpackOption unpack_extended_fact))
      | "CHAINING" => apfst CHAINING o unpackPair (
                         unpackOption unpackString,
                         unpackList unpack_extended_fact)
@@ -179,6 +179,7 @@ fun xcmd_unpacker thy =
                         unpackList unpackString,
                         unpackList unpackString
                      )
+     | "BIND_CASE" => apfst BIND_CASE o unpackString
      | "SKIP"     => apfst (K SKIP) o unpackUnit
      | "CONTRADICTION" => apfst CONTRADICTION o unpackString
      | "SETUP_REWRITING" => apfst SETUP_REWRITING o unpackTuple5 (
@@ -282,7 +283,7 @@ fun xcmd_packer _ (SIMPLIFY data) =
           packString,
           pack_extended_fact,
           packList (packPair (packString, packString)),
-          packList pack_extended_fact))
+          packList (packOption pack_extended_fact)))
         ("SPECIALIZE", data)
   | xcmd_packer _ (CHAINING data) =
       packPair (packString,
@@ -295,6 +296,7 @@ fun xcmd_packer _ (SIMPLIFY data) =
                             packList packString,
                             packList packString))
         ("DEFINE", data)
+  | xcmd_packer _ (BIND_CASE name) = packPair (packString, packString) ("BIND_CASE", name)
   | xcmd_packer _ SKIP = packPair (packString, packUnit) ("SKIP", ())
   | xcmd_packer _ (CONTRADICTION data) =
       packPair (packString, packString) ("CONTRADICTION", data)

@@ -20,7 +20,9 @@ import contextlib
 import dataclasses
 import os
 import sys
+from collections.abc import Callable
 from time import time
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
@@ -136,7 +138,8 @@ class FakeExecutor:
             schemas["subagent"] = {}
         return schemas
 
-    async def execute(self, name, args):
+    async def execute(self, name, args, *, provider_id=None):
+        self.session.total_tool_calls += 1
         self.calls.append((name, args))
         p = self.session.fork_pending
         if name == TOOL_ANSWER_INDEX and p is not None and not p.answer.done():
@@ -180,6 +183,7 @@ def make_driver(provider, *, max_retries=5):
     d._fork_counter = 0
     d._fork_name = "main"
     d._total_calls_at_last_refresh = 0
+    d._nf_pending_interaction = None
     d.logged = []
     d.meta = []
     d._executor = FakeExecutor(d)
@@ -413,13 +417,15 @@ class _Probe(Interaction):
         pass
 
 
-async def _drive_forks(parent, executor=FakeExecutor):
+async def _drive_forks(parent, executor: Callable = FakeExecutor, *, fast=True):
     """Run `parent._run_fork` on a probe; return its answer and every fork made
     (a fork launched from the fork included), each with an `executor`."""
     saved = APIDriver._make_fork
     forks = []
     def _stub_fork(p, role):
-        f = make_driver(p._provider)
+        f = make_driver(p._provider, max_retries=p.max_retries)
+        f.timeout_seconds = p.timeout_seconds
+        f.max_tool_calls = p.max_tool_calls
         f.parent = p
         f.role = role
         f.runtime = p.runtime
@@ -429,15 +435,13 @@ async def _drive_forks(parent, executor=FakeExecutor):
         async def _init(root):
             pass
         f.initialize = _init
-        async def _close():
-            pass
-        f.close = _close
+        f.close = AsyncMock()
         forks.append(f)
         return f
     APIDriver._make_fork = classmethod(
         lambda cls, p, role=None: _stub_fork(p, role))
     try:
-        with fast_sleep():
+        with fast_sleep() if fast else contextlib.nullcontext():
             answer = await asyncio.wait_for(
                 parent._run_fork(_Probe(), "question?"), timeout=30)
     finally:
@@ -510,8 +514,160 @@ async def test_fork_transient_spin_is_bounded():
         check(isinstance(e.quit_info, ResourceExhausted)
               and "timeout" in e.quit_info.detail,
               "the fork must stop on the shared wall clock")
-    check(p.calls == 10, "one _retry_transient burst, then the guard trips")
+    check(p.calls == 0, "an expired fork must not start even one request")
     check(parent._retry_count == 0, "no retry may be charged to the parent")
+
+    for inner in (True, False):
+        p = AlwaysRaise(_TransientError("5xx"))
+        parent = make_driver(p)
+        if not inner:
+            parent._retry_transient = _no_retries
+        parent.timeout_seconds = 0.1
+        parent._budget_start_time = time()
+        try:
+            await _drive_forks(parent, fast=False)
+            check(False, "expiry during retry must end the fork")
+        except SessionQuit as e:
+            check(isinstance(e.quit_info, ResourceExhausted), "retry timed out")
+        check(p.calls == 1 and parent._retry_count == 0,
+              "the timer must interrupt both inner and outer backoff")
+
+
+async def test_fork_empty_answers():
+    p = FakeProvider([resp(), resp(), ANSWER_CALL])
+    parent = make_driver(p)
+    parent._budget_start_time = 100
+    parent.timeout_seconds = 2
+    with patch("IsaMini.AoA.model.time", lambda: 100 + p.calls):
+        try:
+            await _drive_fork(parent)
+            check(False, "zero time left must stop synchronous empty replies")
+        except SessionQuit as e:
+            check(isinstance(e.quit_info, ResourceExhausted), "fork verdict")
+    check(p.calls == meta_events(parent).count("USAGE") == 2,
+          "only the two completed requests incur usage")
+    check(parent.total_tool_calls == parent._retry_count == 0,
+          "empty replies consume no tools or parent retries")
+
+    p = FakeProvider([resp(), ANSWER_CALL])
+    parent = make_driver(p)
+    answer, _ = await _drive_fork(parent)
+    check(answer == "ANSWERED" and p.calls == 2,
+          "a fork before clock start can retry and answer")
+
+
+class BlockingProvider(FakeProvider):
+    def __init__(self):
+        super().__init__([])
+        self.started = asyncio.Event()
+        self.cancelled = 0
+
+    async def chat(self, *args, **kwargs):
+        self.started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+
+
+async def test_fork_cancellation():
+    for external in (True, False):
+        p = BlockingProvider()
+        parent = make_driver(p)
+        parent.timeout_seconds = 10 if external else 0.1
+        parent._budget_start_time = time()
+        with patch.object(parent, "_accumulate_sub_session_costs",
+                          wraps=parent._accumulate_sub_session_costs) as costs:
+            task = asyncio.create_task(_drive_forks(parent, fast=False))
+            await asyncio.wait_for(p.started.wait(), 2)
+            if external:
+                task.cancel()
+            try:
+                await asyncio.wait_for(task, 2)
+                check(False, "blocked fork must be cancelled")
+            except asyncio.CancelledError:
+                check(external, "only external cancellation may escape")
+            except SessionQuit as e:
+                check(not external and isinstance(e.quit_info, ResourceExhausted),
+                      "only the fork deadline may settle the answer")
+            costs.assert_called_once()
+            fork = costs.call_args.args[0]
+            fork.close.assert_awaited_once()
+            check((fork.quit_info is None) == external and parent.quit_info is None,
+                  "only deadline expiry settles the fork")
+        check(p.cancelled == 1 and "USAGE" not in meta_events(parent),
+              "cancelled chat incurs no usage")
+        check(not parent.runtime._budget_timers, "timer registration must be released")
+
+
+async def test_shared_deadline():
+    main_provider, summary_provider = BlockingProvider(), BlockingProvider()
+    main = make_driver(main_provider)
+    summary = make_driver(summary_provider)
+    summary.runtime = main.runtime
+    main.timeout_seconds = summary.timeout_seconds = 10
+    main._budget_start_time = 0
+    entered = asyncio.Event()
+
+    async def hold_exemption():
+        with summary.budget_exempt():
+            entered.set()
+            await asyncio.Future()
+
+    # Advance both clocks together. Keep the event loop ticking for watchdogs.
+    loop = asyncio.get_running_loop()
+    real = loop.time
+    now = 0
+    with patch.object(loop, "time", lambda: real() + now), \
+            patch("IsaMini.AoA.model.time", lambda: now):
+        first = asyncio.create_task(main._api_loop())
+        await asyncio.wait_for(main_provider.started.wait(), 2)
+        now = 6
+        with main.budget_exempt():
+            holder = asyncio.create_task(hold_exemption())
+            await asyncio.wait_for(entered.wait(), 2)
+            second = asyncio.create_task(summary._compact([], recent_rounds=0))
+            await asyncio.wait_for(summary_provider.started.wait(), 2)
+            now = 20
+            await asyncio.sleep(0.001)
+            check(not first.done() and not second.done(), "old deadlines paused")
+        now = 40
+        await asyncio.sleep(0.001)
+        check(not first.done() and not second.done(), "overlap still freezes both")
+        holder.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await holder
+        now = 43
+        await asyncio.sleep(0.001)
+        check(not first.done() and not second.done(), "four seconds left on resume")
+        now = 45
+        await asyncio.wait_for(first, 1)
+        try:
+            await asyncio.wait_for(second, 1)
+            check(False, "summary should expire too")
+        except _CompactionFailed as e:
+            check(isinstance(e.cause, TimeoutError), "summary retains its failure path")
+    check(isinstance(main.quit_info, ResourceExhausted) and summary.quit_info is None,
+          "only the main loop settles directly")
+    check(main_provider.cancelled == summary_provider.cancelled == 1
+          and not main.runtime._budget_timers, "both requests expired and cleaned up")
+
+
+async def test_provider_timeout():
+    for fork in (True, False):
+        error = TimeoutError("provider")
+        d = make_driver(FakeProvider([error]))
+        d._budget_start_time = time()
+        try:
+            if fork:
+                await _drive_fork(d)
+            else:
+                await d._api_loop()
+            check(False, "the provider timeout must propagate")
+        except TimeoutError as e:
+            check(e is error and d.quit_info is None, "original provider timeout")
+        check(not d.runtime._budget_timers, "provider error releases the timer")
 
 
 async def test_fork_unicode_error_escapes_by_design():
@@ -537,10 +693,11 @@ class NestingExecutor(FakeExecutor):
     """On the `nested` tool, the session launches a fork of its own and returns
     that fork's answer as the tool's result."""
 
-    async def execute(self, name, args):
+    async def execute(self, name, args, *, provider_id=None):
+        result = await super().execute(name, args, provider_id=provider_id)
         if name == "nested":
             return (await self.session._run_fork(_Probe(), "nested?"), False)
-        return await super().execute(name, args)
+        return result
 
 
 NESTED_CALL = resp(tool_calls=[ToolCall("n", "nested", "{}")])
@@ -775,6 +932,8 @@ async def test_refresh_failure_restarts_and_leaves_no_trace():
     check(d.runtime.age == age0, "no age bump for a failed refresh")
     check(d._total_calls_at_last_refresh == 0,
           "a failed refresh must not consume the refresh cooldown")
+    check(p.requests[-1][-1] == UserMsg('INITIAL PROMPT\n{"refresh_calls_remaining": 49}'),
+          "the restart keeps the old cooldown")
     [ev] = compaction_failed_events(d)
     check(ev["briefing_dropped"] is True,
           "the dropped briefing must be visible in COMPACTION_FAILED")
@@ -889,6 +1048,8 @@ async def test_compaction_success_paths():
           "a real refresh is reported")
     check(d.runtime.age == age0 + 1 and d._total_calls_at_last_refresh == 1,
           "age and cooldown move only on a real refresh")
+    check(p.requests[-1][-1].content.endswith('\n{"refresh_calls_remaining": 50}'),
+          "the first request after a refresh sees the new cooldown")
     check(any(isinstance(m, UserMsg) and "SUMMARY" in m.content
               and BRIEFING in m.content for m in d._messages),
           "the new list carries summary and briefing")
@@ -936,6 +1097,11 @@ def main():
     print("PASS: fork existing transient arm (without the inner retry layer)")
     asyncio.run(test_fork_transient_spin_is_bounded())
     print("PASS: fork transient spin is bounded by the run-wide budget")
+    asyncio.run(test_fork_empty_answers())
+    asyncio.run(test_fork_cancellation())
+    asyncio.run(test_shared_deadline())
+    asyncio.run(test_provider_timeout())
+    print("PASS: shared deadline, empty replies, exemptions and cancellation")
     asyncio.run(test_fork_unicode_error_escapes_by_design())
     print("PASS: fork UnicodeEncodeError escapes by design")
     asyncio.run(test_nested_fork_copies_the_forks_conversation())

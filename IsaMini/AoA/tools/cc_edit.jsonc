@@ -254,7 +254,7 @@
     },
     "Branch": {
       "additionalProperties": false,
-      "description": "split the proof goal into cases that you specify; the cases must be exhaustive",
+      "description": "Split the proof goal into two or more jointly exhaustive cases of your choice. Provide the proofs of individual cases whenever possible.",
       "properties": {
         "operation": {
           "const": "Branch",
@@ -262,17 +262,25 @@
         },
         "thought": { "$ref": "#/$defs/Thought" },
         "cases": {
+          "minItems": 2,
           "items": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "name": { "type": "string", "description": "binding name for this case" },
+              "name": { "type": "string", "description": "Name of the assumption introduced in this case, available as a fact within its proof." },
               "statement": { "$ref": "#/$defs/ShortStatement" },
-              "proof": { "$ref": "#/$defs/Proof" }
+              "proof": {
+                "description": "Prove the original goal under this case's assumption.",
+                "$ref": "#/$defs/Proof"
+              }
             },
             "required": [ "name", "statement" ]
           },
           "type": "array"
+        },
+        "exhaustiveness_proof": {
+          "description": "Prove that the cases cover all possibilities. Default: Obvious.",
+          "$ref": "#/$defs/Proof"
         }
       },
       "required": [
@@ -281,6 +289,27 @@
         "cases"
       ],
       "type": "object"
+    },
+    "CaseProofs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "case_name": { "type": "string" },
+          "case_variables": {
+            "description": "names for the variables bound by this case. Omit to use default names",
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "premise_name": {
+            "type": "string",
+            "description": "binding for the case premises"
+          },
+          "body": { "$ref": "#/$defs/Proof" }
+        },
+        "required": [ "case_name", "body" ]
+      }
     },
     "CaseSplit": {
       "additionalProperties": false,
@@ -293,36 +322,18 @@
         "thought": { "$ref": "#/$defs/Thought" },
         "target_isabelle_term": { "type": "string" },
         "rule": {
-          "description": "case-split rule to apply. Omit (or set to \"default\") for auto-pick. Use FactByName when you know the rule's exact name; use FactByDescription to let the system retrieve matching rules.",
+          "description": "Case-split rule. Omit for auto-pick.",
           "anyOf": [
-            { "type": "string", "const": "default" },
             { "$ref": "#/$defs/FactByName" },
             { "$ref": "#/$defs/FactByDescription" }
-          ],
-          "default": "default"
+          ]
         },
         "simplify": {
           "type": "boolean",
           "default": true,
-          "description": "automatically simplify each case's goal using the obtained case premises"
+          "description": "Whether to simplify each case using its premises. Default: true."
         },
-        "proofs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "case_name": { "type": "string" },
-              "case_variables": {
-                "description": "names for the variables bound by this case. Omit to use default names",
-                "type": "array",
-                "items": { "type": "string" }
-              },
-              "body": { "$ref": "#/$defs/Proof" }
-            },
-            "required": [ "case_name", "body" ]
-          }
-        }
+        "proofs": { "$ref": "#/$defs/CaseProofs" }
       },
       "required": [
         "operation",
@@ -342,13 +353,11 @@
         "thought": { "$ref": "#/$defs/Thought" },
         "target_isabelle_term": { "type": "string" },
         "rule": {
-          "description": "induction rule to apply. Omit (or set to \"default\") for auto-pick. Use FactByName when you know the rule's exact name; use FactByDescription to let the system retrieve matching rules by an English description (e.g. \"descending induction from k\").",
+          "description": "Induction rule. Omit for auto-pick.",
           "anyOf": [
-            { "type": "string", "const": "default" },
             { "$ref": "#/$defs/FactByName" },
             { "$ref": "#/$defs/FactByDescription" }
-          ],
-          "default": "default"
+          ]
         },
         "variables": {
           "description": "for EVERY variable in the context, indicate whether it is fixed or generalized (universally quantified) across the induction",
@@ -366,9 +375,9 @@
         "simplify": {
           "type": "boolean",
           "default": true,
-          "description": "automatically simplify each case's goal using the obtained case premises"
+          "description": "Whether to simplify each case using its premises. Default: true."
         },
-        "proofs": { "$ref": "#/$defs/GivenLater" }
+        "proofs": { "$ref": "#/$defs/CaseProofs" }
       },
       "required": [
         "operation",

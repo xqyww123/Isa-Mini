@@ -11,13 +11,14 @@ import asyncio
 import os
 import re
 import sys
+from collections.abc import Awaitable
 from io import StringIO
 from typing import Any
 
 import json
 import jsoncomment
 
-from Isabelle_RPC_Host import pretty_unicode
+from Isabelle_RPC_Host import IsabelleInterrupt, pretty_unicode
 from Isabelle_RPC_Host.position import IsabellePosition
 from Isabelle_RPC_Host.universal_key import (
     universal_key, universal_key_of, universal_key_and_name_of, UndefinedEntity)
@@ -31,7 +32,7 @@ from Isabelle_Semantic_Embedding.links import retrieval_closure
 
 from .model import (
     Session, Minilang_State, MyIO, short_name,
-    Interaction, IsabelleError, ArgumentError, TechnicalFailure, SessionQuit,
+    IsabelleError, ArgumentError, TechnicalFailure, SessionQuit,
     EntityKind, print_indent, print_paragraph, print_expression_list,
     Interaction_Retrieve, RetrievedEntity, IsabelleEntity,
     _THEOREM_KINDS, AGENT_EXPR_LIMIT,
@@ -413,6 +414,50 @@ def _format_query_header(q: dict) -> str:
 _KnnQueryResult = tuple[list[RetrievedEntity], list[str], str | None, int]
 # (fetched, warnings, error, total) — total = entities matching the filters
 
+
+def _escape_yxml(text: str) -> str:
+    return text.replace("\x05", r"\x05").replace("\x06", r"\x06")
+
+
+class _FailedQueries(ArgumentError):
+    """Only per-query failures can be combined with a successful sibling group."""
+
+
+def _join_query_results(results: list[str], failures: list[str]) -> str:
+    if not results:
+        raise _FailedQueries({}, "\n".join(failures))
+    return "\n\n".join(results + failures)
+
+
+async def _run_query[T](q: dict, operation: Awaitable[T]) -> T | _FailedQueries:
+    try:
+        return await operation
+    except IsabelleInterrupt as e:
+        raise asyncio.CancelledError("Isabelle interrupted: " + "; ".join(e.errors)) from e
+    except IsabelleError as e:
+        reason = "; ".join(pretty_unicode(err) for err in e.errors)
+    except ArgumentError as e:
+        reason = str(e)
+    warning = _indent_continuation(f"Warning: {_escape_yxml(reason)}", "    ")
+    return _FailedQueries(q, f"Query: {_format_query_header(q)}\n  {warning}")
+
+
+async def _gather_queries[T](
+    jobs: list[tuple[dict, Awaitable[T]]],
+) -> tuple[list[dict], list[T], list[str]]:
+    outcomes = await asyncio.gather(*(_run_query(q, op) for q, op in jobs))
+    queries: list[dict] = []
+    results: list[T] = []
+    failures: list[str] = []
+    for (q, _), outcome in zip(jobs, outcomes):
+        if isinstance(outcome, _FailedQueries):
+            failures.append(outcome.reason)
+        else:
+            queries.append(q)
+            results.append(outcome)
+    return queries, results, failures
+
+
 def _number_overflow_warning(q: dict) -> str | None:
     """Notice for a ``number`` above MAX_QUERY_K, which ``_query_k`` silently clamps.
     Without it the agent sees an unchanged (already-seen) result set and keeps raising
@@ -446,9 +491,9 @@ def _collect_query_warnings(
         # the unicode entity names shown elsewhere in query output (the 【 】 marker
         # bytes are not Isabelle symbols and pass through untouched).
         if error:
-            qwarns.append(f"Warning: {pretty_unicode(error)}")
+            qwarns.append(f"Warning: {_escape_yxml(pretty_unicode(error))}")
         for w in warnings:
-            line = f"Warning: {pretty_unicode(w)}"
+            line = f"Warning: {_escape_yxml(pretty_unicode(w))}"
             if line not in seen:
                 seen.add(line)
                 qwarns.append(line)
@@ -622,6 +667,16 @@ async def _run_knn_for_query(
     return (fetched, warnings, None, total)
 
 
+async def _gather_knn(
+    ml_state: Minilang_State, queries: list[dict],
+) -> tuple[list[dict], list[_KnnQueryResult], list[str]]:
+    passed, results, failures = await _gather_queries(
+        [(q, _run_knn_for_query(ml_state, q)) for q in queries])
+    if failures and not passed:
+        raise _FailedQueries({"queries": queries}, "\n".join(failures))
+    return passed, results, failures
+
+
 # ============================================================================
 # Search Strategies
 # ============================================================================
@@ -679,9 +734,7 @@ async def _semantic_search_direct(
     Each query carries its own ``k`` (see ``_query_k``)."""
     ml_state = override_state or session.retrieval_state()
 
-    # Run all queries concurrently (knn + entity retrieval in one step)
-    knn_results = await asyncio.gather(
-        *[_run_knn_for_query(ml_state, q) for q in queries])
+    queries, knn_results, failures = await _gather_knn(ml_state, queries)
 
     seen = session.seen_entities
     seen_before = set(seen)
@@ -693,10 +746,9 @@ async def _semantic_search_direct(
     # Collect new entities, tracking per-query (new / shown-before) counts for
     # the summary lines.  exact_name queries bypass the seen_entities dedup so
     # the agent always gets the full entity info on an explicit lookup.
-    new_items: list[RetrievedEntity] = []
+    queued: dict[short_name, RetrievedEntity] = {}
     force_names: set[short_name] = set()
-    total_found = 0
-    encountered: set[short_name] = set()
+    any_found = False
     summary_lines: list[str] = []
     for q, (fetched, _warnings, _error, total) in zip(queries, knn_results):
         k = _query_k(q)
@@ -713,50 +765,42 @@ async def _semantic_search_direct(
         # rather than re-truncating to the semantic-query default k.
         for f in (fetched if is_exact else fetched[:k]):
             sn = f.entity.short_name
-            if sn in encountered:
-                if is_exact and sn not in force_names:
-                    new_items.append(f)
-                    force_names.add(sn)
-                    counted.add(sn)
-                    new += 1
-                elif sn in seen_before:
-                    if sn not in before_names:
-                        before_names.append(sn)
-                elif sn not in counted:
-                    counted.add(sn)
-                    new += 1
+            if sn in counted:
                 continue
-            encountered.add(sn)
-            total_found += 1
-            if sn in seen and not is_exact:
+            counted.add(sn)
+            any_found = True
+            if not is_exact and sn in seen_before:
                 before_names.append(sn)
                 continue
-            new_items.append(f)
-            seen.add(sn)
-            if is_exact:
-                force_names.add(sn)
-            counted.add(sn)
             new += 1
+            seen.add(sn)
+            if is_exact and sn not in force_names:
+                # Upgrade a semantic hit in place, keeping its first position.
+                queued[sn] = f
+                force_names.add(sn)
+            else:
+                queued.setdefault(sn, f)
         verbose = (session.search_summary_count + len(summary_lines)) < 15
         summary_lines.append(_format_search_summary(q, total, k, new, before_names, verbose))
 
-    if not new_items:
+    if not queued:
         totals = [r[3] for r in knn_results]
-        if total_found == 0 and not any(totals):
+        if not any_found and not any(totals):
             no_new_lines: list[str] = ["No relevant entities found."]
             no_new_lines.extend(_format_warn_lines(queries, per_query_warnings))
         else:
             no_new_lines = _format_search_report(queries, summary_lines, per_query_warnings)
             session.search_summary_count += len(summary_lines)
-        result = "\n".join(no_new_lines)
+        result = "\n".join(no_new_lines + failures)
         session.log_tool_response(session.tool_name(TOOL_SEARCH), result)
         return result
 
     # Format with unified renderer
     buf = StringIO()
+    new_items = list(queued.values())
     retrieved = await _render_fetched_entities(session, ml_state, new_items, buf,
                                                force_names=force_names)
-    for line in _format_search_report(queries, summary_lines, per_query_warnings):
+    for line in _format_search_report(queries, summary_lines, per_query_warnings) + failures:
         buf.write(line)
         buf.write('\n')
     session.search_summary_count += len(summary_lines)
@@ -812,10 +856,15 @@ async def _semantic_search_with_filtering(
     ml_state = override_state or session.retrieval_state()
     exact_queries = [q for q in queries if q.get("exact_name")]
     filter_queries = [q for q in queries if not q.get("exact_name")]
-    exact_result = (await _semantic_search_direct(session, exact_queries, override_state)
-                    if exact_queries else None)
+    sections: list[str] = []
+    failures: list[str] = []
+    if exact_queries:
+        try:
+            sections.append(await _semantic_search_direct(session, exact_queries, override_state))
+        except _FailedQueries as e:
+            failures.append(e.reason)
 
-    interactions: list[Interaction] = []
+    interactions: list[tuple[dict, Interaction_RetrieveForSearch]] = []
     for q in filter_queries:
         try:
             kinds = [_kind_of_label(label) for label in (q.get("kinds") or ["constant"])]
@@ -832,10 +881,24 @@ async def _semantic_search_with_filtering(
             name_contains=q.get("name_contains") or [],
             target_type=q.get("target_type") or "",
         )
-        interactions.append(interaction)
+        interactions.append((q, interaction))
 
     if not interactions:
-        return exact_result if exact_result is not None else "No relevant entities found."
+        return (_join_query_results(sections, failures) if exact_queries
+                else "No relevant entities found.")
+
+    async def select(
+        inter: Interaction_RetrieveForSearch,
+    ) -> tuple[list[IsabelleEntity], dict[str, RetrievedEntity]]:
+        selected = await session.launch_interaction(inter)
+        candidates = await inter.candidate_facts()
+        return selected, {f.entity.full_name: f for f in candidates}
+
+    passed, results, errors = await _gather_queries(
+        [(q, select(inter)) for q, inter in interactions])
+    failures.extend(errors)
+    if not results:
+        return _join_query_results(sections, failures)
 
     _empty_msg = ("No relevant entities exist. "
         "Exhaustive search completed — you MUST consider alternative proof strategies."
@@ -844,24 +907,12 @@ async def _semantic_search_with_filtering(
 
     seen = session.seen_entities
 
-    results: list[list[IsabelleEntity]] = await asyncio.gather(
-        *[session.launch_interaction(i) for i in interactions])
-
-    # Build lookup from full_name → RetrievedEntity for each interaction
-    fetched_maps: list[dict[str, RetrievedEntity]] = []
-    for inter in interactions:
-        if isinstance(inter, Interaction_Retrieve):
-            candidates = await inter.candidate_facts()
-            fetched_maps.append({f.entity.full_name: f for f in candidates})
-        else:
-            fetched_maps.append({})
-
     buf = StringIO()
-    multi = len(results) > 1
+    multi = len(interactions) > 1
 
-    for q_idx, (selected, fmap) in enumerate(zip(results, fetched_maps)):
+    for q, (selected, fmap) in zip(passed, results):
         if multi:
-            buf.write(f"Query: {_format_query_header(queries[q_idx])}\n")
+            buf.write(f"Query: {_format_query_header(q)}\n")
         indent = 1 if multi else 0
 
         new_fetched: list[RetrievedEntity] = []
@@ -905,9 +956,8 @@ async def _semantic_search_with_filtering(
         if multi:
             buf.write("\n")
 
-    filter_result = buf.getvalue().rstrip('\n') or _empty_msg
-    return (f"{exact_result}\n\n{filter_result}"
-            if exact_result is not None else filter_result)
+    sections.append(buf.getvalue().rstrip('\n') or _empty_msg)
+    return _join_query_results(sections, failures)
 
 
 async def _semantic_search_extend_candidates(
@@ -918,9 +968,7 @@ async def _semantic_search_extend_candidates(
     Output uses the same format as the interaction prompt, with continuing indices."""
     ml_state = override_state or session.retrieval_state()
 
-    # Run all queries concurrently (knn + entity retrieval in one step)
-    knn_results = await asyncio.gather(
-        *[_run_knn_for_query(ml_state, q) for q in queries])
+    queries, knn_results, failures = await _gather_knn(ml_state, queries)
 
     per_query_warnings = _collect_query_warnings(knn_results)
 
@@ -940,7 +988,7 @@ async def _semantic_search_extend_candidates(
     if not new_facts:
         lines: list[str] = ["No new matching entities found."]
         lines.extend(_format_warn_lines(queries, per_query_warnings))
-        return "\n".join(lines)
+        return "\n".join(lines + failures)
 
     # Extend the interaction's candidate list
     start_idx = len(existing)
@@ -951,7 +999,7 @@ async def _semantic_search_extend_candidates(
     for i, fetched in enumerate(new_facts):
         await _format_fetched_entity(fetched, buf, prefix=f"{start_idx + i}. ",
                                      ml_state=ml_state)
-    for w in _format_warn_lines(queries, per_query_warnings):
+    for w in _format_warn_lines(queries, per_query_warnings) + failures:
         buf.write(w)
         buf.write('\n')
     return buf.getvalue().rstrip('\n')
@@ -982,10 +1030,14 @@ async def _query_entity_core(connection, tag: EntityKind, name: str,
             try:
                 uk, live_name = await universal_key_and_name_of(connection, tag, short, ctxt=ctxt)
                 prefix = f"The {name} is undefined, but we find:\n"
+            except (IsabelleInterrupt, ConnectionError, EOFError, SessionQuit):
+                raise
             except Exception:
                 return (f'Undefined: "{name}". Try query.', True, None)
         else:
             return (f'Undefined: "{name}". Try query.', True, None)
+    except IsabelleInterrupt:
+        raise
     except IsabelleError as e:
         return (str(e), True, None)
 
@@ -996,6 +1048,8 @@ async def _query_entity_core(connection, tag: EntityKind, name: str,
     try:
         live_info, _ = (await retrieve_entities_with_diagnostics(
             connection, ctxt, [(tag, live_name)]))[0]
+    except IsabelleInterrupt:
+        raise
     except IsabelleError as e:
         return (str(e), True, None)
     if live_info is not None and live_info[0].unicode.startswith("??."):
@@ -1065,9 +1119,11 @@ async def _handle_exact_term_query(
     try:
         head_name, raw_display, normal_display, abbrev_head = await ml_state.unfold_syntax(term_str)
     except InternalError_UnparsedTerm as e:
-        return f"Failed to parse term: {pretty_unicode(e.reason)}"
+        return _escape_yxml(f"Failed to parse term: {pretty_unicode(e.reason)}")
+    except IsabelleInterrupt:
+        raise
     except IsabelleError as e:
-        return f"Error: {'; '.join(pretty_unicode(err) for err in e.errors)}"
+        return _escape_yxml(f"Error: {'; '.join(pretty_unicode(err) for err in e.errors)}")
 
     buf = StringIO()
     buf.write(f"{normal_display} ≡ {raw_display}\n")
@@ -1081,6 +1137,8 @@ async def _handle_exact_term_query(
             uk = await universal_key_of(
                 ml_state.connection, EntityKind.CONSTANT, abbrev_head, ctxt=ml_state.name)
             layered = await ml_state.constant_semantics_layers(uk, abbrev_head)
+        except IsabelleInterrupt:
+            raise
         except (UndefinedEntity, IsabelleError):
             layered = None
         if layered is not None:
@@ -1179,6 +1237,16 @@ def _normalize_query_string_list_fields(q: dict) -> dict:
     return out
 
 
+def _check_query_yxml(q: dict, index: int) -> None:
+    """Reject a whole query before stripping empty patterns changes their indices."""
+    for field, value in q.items():
+        for i, item in enumerate(value if isinstance(value, list) else [value]):
+            if isinstance(item, str) and (match := re.search(r"[\x05\x06]", item)):
+                suffix = f"[{i}]" if isinstance(value, list) else ""
+                path = _escape_yxml(f"queries[{index}].{field}{suffix}")
+                raise ArgumentError(q, f"{path}: {match.group()!r}")
+
+
 def _parenthesize_query_term_strings(q: dict) -> dict:
     """Wrap the query's ``exact_term`` field in parentheses so a bare operator
     parses.
@@ -1229,12 +1297,21 @@ async def _query_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
 
         # Coerce array-of-string fields the LLM may have sent as scalars, so
         # they survive the ML callbacks' `unpackList unpackString` arg schema.
-        queries = [_normalize_query_string_list_fields(q) for q in queries]
+        failures: list[str] = []
+        valid: list[dict] = []
+        for index, raw in enumerate(queries):
+            q = _normalize_query_string_list_fields(raw)
+            try:
+                _check_query_yxml(q, index)
+            except ArgumentError as e:
+                failures.append(f"Warning: {e.reason}")
+            else:
+                valid.append(q)
         # Parenthesize `exact_term` so a bare operator like `≤` parses: Isabelle
         # reads `(≤)` as the operator constant, and `(t)` == `t` for any
         # already-valid term, so this is a no-op for normal terms. `term_patterns`
         # get their parenthesized fallback ML-side instead.
-        queries = [_parenthesize_query_term_strings(q) for q in queries]
+        queries = [_parenthesize_query_term_strings(q) for q in valid]
 
         # Separate exact_term queries from regular queries
         exact_term_queries = [q for q in queries if q.get("exact_term")]
@@ -1244,8 +1321,12 @@ async def _query_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
 
         # Handle exact_term queries
         for q in exact_term_queries:
-            results.append(await _handle_exact_term_query(session, q["exact_term"],
-                                                          override_state))
+            outcome = await _run_query(q, _handle_exact_term_query(
+                session, q["exact_term"], override_state))
+            if isinstance(outcome, _FailedQueries):
+                failures.append(outcome.reason)
+            else:
+                results.append(outcome)
 
         # Handle regular queries
         if regular_queries:
@@ -1253,22 +1334,26 @@ async def _query_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
             if (pending is not None and not pending.answer.done()
                     and isinstance(pending.interaction, Interaction_Retrieve)):
                 # Fork session extending its own candidate list
-                results.append(await _semantic_search_extend_candidates(
-                    session, regular_queries, pending.interaction, override_state))
+                search = _semantic_search_extend_candidates(
+                    session, regular_queries, pending.interaction, override_state)
             elif session.interactive_retrieval == InteractiveRetrievalMode.NO:
-                results.append(await _semantic_search_direct(session, regular_queries,
-                                                             override_state))
+                search = _semantic_search_direct(session, regular_queries, override_state)
             else:
-                results.append(await _semantic_search_with_filtering(session, regular_queries,
-                                                                      override_state))
+                search = _semantic_search_with_filtering(session, regular_queries, override_state)
+            try:
+                results.append(await search)
+            except _FailedQueries as e:
+                failures.append(e.reason)
 
-        return ("\n\n".join(results), False)
+        return (_join_query_results(results, failures), False)
     except ArgumentError as e:
-        error_msg = str(e)
+        error_msg = _escape_yxml(str(e))
         session.log_tool_response(session.tool_name(TOOL_SEARCH), f"ERROR: {error_msg}")
         return (error_msg, True)
+    except IsabelleInterrupt as e:
+        raise asyncio.CancelledError("Isabelle interrupted: " + "; ".join(e.errors)) from e
     except IsabelleError as e:
-        error_msg = '; '.join(pretty_unicode(err) for err in e.errors)
+        error_msg = _escape_yxml('; '.join(pretty_unicode(err) for err in e.errors))
         session.log_tool_response(session.tool_name(TOOL_SEARCH), f"ERROR: {error_msg}")
         return (error_msg, True)
     except SessionQuit as e:

@@ -17,7 +17,8 @@ import platformdirs
 from .model import *
 from .language_model_driver import LMDriver, _TransientError, _QuotaError, PRICING, pricing_for, _parse_effort_suffix, Usage
 
-from .mcp_http_server import ProofMCPHTTPServer, _flatten_edit_schema, _merge_edit_operations_schema
+from .mcp_http_server import (
+    ProofMCPHTTPServer, _flatten_edit_schema, _merge_edit_operations_schema, with_refresh_status)
 
 
 # PreToolUse guard hook source (ALLOWLIST). With the OS sandbox disabled
@@ -95,6 +96,7 @@ class Codex_Driver(LMDriver):
     def __init__(self, *args, parent: 'Codex_Driver | None' = None,
                  model: str | None = None, argument: str | None = None, **kwargs):
         super().__init__(*args, parent=parent, **kwargs)
+        self.runtime.api_counts_known = False  # CLI exposes aggregate usage only.
         if parent is not None and model is None:
             # Forks inherit the parent's already-parsed model + effort.
             self._model = parent._model
@@ -345,7 +347,7 @@ class Codex_Driver(LMDriver):
                 else:
                     cmd = self._build_resume_cmd(self._codex_session_id)
 
-                await self._run_codex_exec(cmd, prompt)
+                await self._run_codex_exec(cmd, with_refresh_status(self, prompt))
 
                 if self.check_budget():
                     break
@@ -538,6 +540,7 @@ class Codex_Driver(LMDriver):
 
         stdin_task = asyncio.create_task(feed_prompt())
         stderr_task = asyncio.create_task(drain_stderr())
+        audits = PendingToolAudits()
         try:
             assert proc.stdout is not None
             async for line in proc.stdout:
@@ -560,10 +563,6 @@ class Codex_Driver(LMDriver):
                     case "item.started":
                         item = obj.get("item", {})
                         if item.get("type") == "mcp_tool_call":
-                            self.total_tool_calls += 1
-                            if self._model_time_start is not None:
-                                self.total_model_time += time() - self._model_time_start
-                                self._model_time_start = None
                             # The --json event splits an MCP call into bare
                             # `server`/`tool` fields; codex's canonical name (what
                             # `tool_name`/`is_proof_tool` operate on) is the
@@ -572,6 +571,13 @@ class Codex_Driver(LMDriver):
                             bare_tool = item.get("tool", "")
                             qualified = (f"mcp__{server}__{bare_tool}"
                                          if server else bare_tool)
+                            audit = ToolAudit(self, "codex", qualified, item.get("id"))
+                            self.total_tool_calls += 1
+                            audit.counted()
+                            audits.track(audit)
+                            if self._model_time_start is not None:
+                                self.total_model_time += time() - self._model_time_start
+                                self._model_time_start = None
                             tool_args = item.get("arguments", {})
                             if not self.is_proof_tool(qualified):
                                 self.log_tool_call(qualified, tool_args)
@@ -579,6 +585,16 @@ class Codex_Driver(LMDriver):
                         item = obj.get("item", {})
                         if item.get("type") == "mcp_tool_call":
                             self._model_time_start = time()
+                            match item.get("status"):
+                                case "completed":
+                                    status = "completed"
+                                case "failed":
+                                    status = "error"
+                                case "cancelled" | "canceled":
+                                    status = "cancelled"
+                                case _:
+                                    status = "unknown"
+                            audits.finish(item.get("id"), status, "item_completed")
                         elif item.get("type") == "agent_message":
                             msg = item.get("text", "")
                             if msg:
@@ -593,7 +609,11 @@ class Codex_Driver(LMDriver):
             returncode = await proc.wait()
             await stderr_task
             await stdin_task
+        except asyncio.CancelledError:
+            audits.close(cancelled=True)
+            raise
         finally:
+            audits.close()
             # On cancellation (e.g. Isabelle interrupt) proc.wait() never
             # returned: kill the whole process group so codex and its children
             # are reaped rather than orphaned (and keep burning the API).

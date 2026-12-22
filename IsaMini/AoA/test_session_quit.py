@@ -66,6 +66,7 @@ def make_session(*, role=None, runtime=None):
     s.role = role if role is not None else Role_Major()
     s.runtime = runtime if runtime is not None else make_runtime()
     s._quit_info = None
+    s._total_calls_at_last_refresh = 0
     s._nf_pending_interaction = None
     s._repeat_sig = None
     s._repeat_count = 0

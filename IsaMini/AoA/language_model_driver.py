@@ -305,9 +305,10 @@ class LMDriver(Session):
 
     def _accumulate_usage(self, usage: Usage, **meta) -> None:
         """Add one call's canonical ``Usage`` into the running token totals (and log
-        it, with any extra ``meta`` fields). Touches ONLY the token counters — never
+        it, with any extra ``meta`` fields). Counts one usage record and never changes
         ``total_cost_usd`` — so it is safe alongside drivers that take a
         remote-reported cost (e.g. Claude Code)."""
+        self.runtime.usage_records += 1
         self.total_input_tokens += usage.input_tokens
         self.total_output_tokens += usage.output_tokens
         self.total_cache_read_input_tokens += usage.cached_tokens

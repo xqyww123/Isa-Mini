@@ -213,6 +213,16 @@ class MyIO:
         # a hint prints once per render, under the first footer whose goal
         # matches. Lives as long as the sink, like the line counter.
         self.printed_goal_hints: set[str] = set()
+        # Some questions include a quickview before pending_interaction is set.
+        self.allow_dispatch = True
+        # Only for a persisted proof snapshot. During a pending question
+        # recall must serve that same snapshot, with dispatch unavailable.
+        self.delegation_lines: dict[int, tuple[str, str]] | None = None
+
+    def write_delegation_hint(self, hint: str, fallback: str) -> None:
+        if self.delegation_lines is not None:
+            self.delegation_lines[self.current_line()] = (hint, fallback)
+        self.write(hint)
 
     def write(self, s: str) -> int:
         """

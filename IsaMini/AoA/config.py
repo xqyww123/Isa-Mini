@@ -9,6 +9,12 @@ import it cheaply, and so a gated string has a SINGLE source of truth: the
 tool advertisement), so the two copies cannot drift.
 """
 
+import os
+
+# Opt in to the legacy 700 ms pause after a failed single edit or delete.
+# This affects subsequent tool calls, independently of proof-tree dependencies.
+ENABLE_MUTATE_COOLDOWN = os.environ.get("AOA_ENABLE_MUTATE_COOLDOWN") == "1"
+
 # When True, two agent-facing reminders are shown: (1) the `request`-tool
 # description carries a reminder that requesting a general lemma dispatches a
 # sub-agent to prove it (which burns tokens) and so should be done only when

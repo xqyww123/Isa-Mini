@@ -371,8 +371,9 @@ def test_T4_thread_selection_in_the_loop():
             await major._codex_loop()
             check([field for _, _, field in record] == [None, "T1"],
                   "the first exec starts with no thread; the retry turn sees the recorded id")
-            check(record[0][0][-3:] == ["-C", major.working_dir, "-"] and record[0][1] == "init"
-                  and record[1][0][-3:] == ["resume", "T1", "-"] and record[1][1] == "retry",
+            status = '\n{"refresh_calls_remaining": 50}'
+            check(record[0][0][-3:] == ["-C", major.working_dir, "-"] and record[0][1] == "init" + status
+                  and record[1][0][-3:] == ["resume", "T1", "-"] and record[1][1] == "retry" + status,
                   "a fresh exec, then `resume T1` with the retry prompt")
             # the fake reports the same thread total (7,2,1) at every turn.completed:
             # a fresh exec records it in full, a resume turn records its growth, 0
@@ -389,7 +390,7 @@ def test_T4_thread_selection_in_the_loop():
                               after_first=lambda q=quit: setattr(major, "quit_info", q))
                 await major._codex_loop()
                 check([field for _, _, field in record] == [None, None]
-                      and record[1][0][-3:] == ["-C", major.working_dir, "-"] and record[1][1] == prompt,
+                      and record[1][0][-3:] == ["-C", major.working_dir, "-"] and record[1][1] == prompt + status,
                       f"after a {quit.reason} the next exec is fresh and sees no thread id")
                 check(major._codex_session_id == "T3",
                       f"after a {quit.reason} the new thread is recorded")

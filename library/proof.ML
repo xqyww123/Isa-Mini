@@ -123,6 +123,7 @@ val SIMP : with_clause -> operation
 val SIMP'' : (bool * (Facts.ref * Token.src list)) list -> operation
 val SIMP_CMD : command
 
+val resolve_simplify_premises : Proof.context -> string list -> thm list
 val SIMPLIFY_GOAL_AND_PREMISES : thm list -> simproc list -> bool -> string list -> bool
         -> (term list -> string list) option
         -> ((string * typ) list -> string list) option
@@ -171,6 +172,7 @@ val CASE_SPLIT   : bool * (term option list list * thm option)
                 -> operation
 val CASE_SPLIT'' : Token.src * opt_var_names * fact list -> operation
 val CASE_SPLIT_CMD : command
+val BIND_CASE : string -> operation
 
 (* AoA's analysis of an INDUCT / CASE_SPLIT before it runs: the method run
  * once with the rule given (or picked) and the target on a fresh goal made
@@ -205,6 +207,11 @@ val SUFFICES : (binding * string option * mixfix) list
     -> (Attrib.binding * (string * string list) list) list
     -> (Attrib.binding * (string * string list) list) list
     -> operation
+val SUFFICES_named : (Proof.context -> string option list -> string list)
+    -> (binding * string option * mixfix) list
+    -> (Attrib.binding * (string * string list) list) list
+    -> (Attrib.binding * (string * string list) list) list
+    -> operation
 val SUFFICES'' : (binding * typ option * mixfix) list
     -> (Attrib.binding * (term * term list) list) list
     -> (Attrib.binding * (term * term list) list) list
@@ -223,6 +230,7 @@ val INST_GOAL_VARS : (indexname * string) list * (indexname * string) list -> op
 
 val SPECIALIZE   : string option -> fact list -> (Minilang_Aux.var_name * string) list -> fact list -> operation
 val SPECIALIZE'' : string option -> thm list  -> (Minilang_Aux.var_name * term) list * (indexname * typ) list -> thm list  -> operation
+val SPECIALIZE_slots : string option -> thm list -> (Minilang_Aux.var_name * term) list * (indexname * typ) list -> thm option list -> operation
 val SPECIALIZE_CMD : command
 
 val CONSIDER : (
@@ -697,15 +705,22 @@ fun atomize_tree ctxt (PROP (items, goal)) = PROP (items, My_Object_Logic.atomiz
   | atomize_tree ctxt (BUNDL (items, goal)) = BUNDL (items, map (atomize_tree ctxt) goal)
   | atomize_tree ctxt (BLOCK tree) = BLOCK (atomize_tree ctxt tree)
 
-(* fun fake_intro_ctxt ctxt *)
+(* An inner binding shadows the entire outer family, even when only
+   one of them has indexed names h(1), h(2), ... . *)
+fun visible_facts outer [] = outer
+  | visible_facts [] inner = inner
+  | visible_facts outer inner =
+      let val names = Symtab.make_set (map (base_name o fst) inner)
+      in filter_out (Symtab.defined names o base_name o fst) outer @ inner end
 
 val context_of_leading_goal =
-  let fun collect V F (PROP  ((V',F'),term)) = ((V @ V', F @ F'), term)
-        | collect V F (BUNDL ((V',F'),[]))   = ((V @ V', F @ F'), \<^prop>\<open>True\<close>)
-        | collect V F (BUNDL ((V',F'),chil)) = collect (V @ V') (F @ F') (hd chil)
-        | collect V F (BLOCK tree) = collect V F tree
-   in collect [] []
-  end
+  let
+    fun extend (vs, facts) (vs', facts') = (vs @ vs', visible_facts facts facts')
+    fun collect outer (PROP (items, t)) = (extend outer items, t)
+      | collect outer (BUNDL (items, [])) = (extend outer items, \<^prop>\<open>True\<close>)
+      | collect outer (BUNDL (items, child :: _)) = collect (extend outer items) child
+      | collect outer (BLOCK tree) = collect outer tree
+  in collect empty_items end
 
 fun fold_all_names f (PROP ((V,F),_)) x =
       x |> fold (f o fst) V |> fold (f o fst) F
@@ -1231,10 +1246,13 @@ fun append_print items' (PROP (items, goal))
   | append_print items' (BUNDL (items, goal))
       = (BUNDL (cat_items items' items, goal))
 *)
+fun prepend_items (vs, facts) (vs', facts') =
+  (join_lstR (vs', vs), visible_facts facts facts')
+
 fun prepend_print items' (PROP (items, goal))
-      = (PROP  (cat_items items items', goal))
+      = (PROP  (prepend_items items' items, goal))
   | prepend_print items' (BUNDL (items, goal))
-      = (BUNDL (cat_items items items', goal))
+      = (BUNDL (prepend_items items' items, goal))
   | prepend_print items' (BLOCK tree)
       = BLOCK (prepend_print items' tree)
 
@@ -2079,12 +2097,21 @@ fun UNFOLD' prep_thms raw_defs (ctxt, HHF (st, items) :: S) =
   end
   | UNFOLD' _ _ _ = raise BROKEN_INVARIANT
 
+(* Bulk operations need a binding, not a display selector. INDUCT can
+   also install a specialized fact literally named h(2) in a case. *)
+fun leading_fact_names ctxt stack =
+  let
+    val facts = Proof_Context.facts_of ctxt
+    fun binding name =
+      if Facts.defined facts (Facts.intern facts name) then name
+      else base_name name
+    val ((_, local_facts), _) = context_of_leading_goal (print_stack stack)
+  in distinct (op =) (map (binding o simp_fact_name' o fst) local_facts) end
+
 fun UNFOLD_FACT' prep_thms raw_defs fact_names (ctxt, SK as HHF (st, items) :: S) =
   let val defs = prep_thms ctxt raw_defs
       val fact_names = if member (op =) fact_names "*"
-                       then context_of_leading_goal (print_stack SK)
-                         |> #1 |> #2
-                         |> map (#1 #> simp_fact_name')
+                       then leading_fact_names ctxt SK
                        else fact_names
       val facts = map ( Proof_Context.get_thms ctxt
                      #> map ( Local_Defs.unfold ctxt defs ) ) fact_names
@@ -2270,6 +2297,62 @@ val CRUSH_CMD = ( OPT_VARS -- with_parser )
 
 (** SIMPLIFY_GOAL_AND_PREMISES' **)
 
+(* flatten_facts displays a group member as h(i), but INDUCT can also bind
+   that exact name. Only interpret a final selector on an unbound name. *)
+fun resolve_simplify_premises ctxt names =
+  let
+    val tables = [Proof_Context.facts_of ctxt, Global_Theory.facts_of (Proof_Context.theory_of ctxt)]
+    fun selector name =
+      let
+        val (prefix, _) = Substring.splitr (fn c => c <> #"(") (Substring.full name)
+        val n = Substring.size prefix - 1
+      in
+        if n <= 0 then NONE
+        else
+          let
+            val suffix = String.extract (name, n, NONE)
+            val toks = Token.tokenize (Thy_Header.get_keywords @{theory Pure}) {strict = true}
+              (Input.source_explode (Input.string suffix))
+          in
+            case Scan.read Token.stopper Parse.thm_sel toks of
+              SOME [Facts.Single i] =>
+                if suffix = "(" ^ string_of_int i ^ ")" then
+                  SOME (Facts.Named ((String.substring (name, 0, n), Position.none), SOME [Facts.Single i]))
+                else NONE
+            | _ => NONE
+          end
+      end handle ERROR _ => NONE
+    fun premise name =
+      (if exists (fn facts => Facts.defined facts (Facts.intern facts name)) tables
+       then Proof_Context.get_thms ctxt name
+       else case selector name of
+         SOME fact => Proof_Context.get_fact ctxt fact
+       | NONE => Proof_Context.get_thms ctxt name)
+      handle ERROR msg =>
+        raise OPR_FAIL (INVALID_OPR, "Premise fact '" ^ name ^ "' not found: " ^ msg)
+  in maps premise names end
+
+(* At case entry the top HHF holds exactly this case's premises, including
+   specialised facts carried through induction. Keep their original bindings.
+   Do not collect the enclosing stack's facts or change the simplifier. *)
+fun bind_case name (ctxt, stack as HHF (_, (_, hyps)) :: _) =
+      let
+        val thms = resolve_simplify_premises ctxt (map fst hyps)
+        val facts = Proof_Context.facts_of ctxt
+        val _ = if Facts.defined facts (Facts.intern facts name) then
+                  raise OPR_FAIL (INVALID_OPR, "Fact already bound: " ^ quote name)
+                else ()
+        val ((_, bound), ctxt') =
+          Proof_Context.note_thms "" ((Binding.name name, []), [(thms, [])]) ctxt
+        val aliases = flatten_facts [(name, map Thm.prop_of bound)]
+        (* Report the alias for display, without inserting the facts twice
+           into an enclosing frame's automatic induction generalization. *)
+        val _ = get_reporter () (New_Items ([], aliases))
+      in (ctxt', stack) end
+  | bind_case _ _ = raise BROKEN_INVARIANT
+
+val BIND_CASE = timed_OPR 10 o bind_case
+
 (* Main operation function *)
 fun SIMPLIFY_GOAL_AND_PREMISES'
     (simp_facts: thm list)
@@ -2283,12 +2366,7 @@ fun SIMPLIFY_GOAL_AND_PREMISES'
     (origin as (ctxt, HHF (st0, items) :: S)) =
   let
     (* 1. Retrieve premises by name from context *)
-    val prem_thms =
-      flat (map (fn name =>
-        Proof_Context.get_thms ctxt name
-        handle ERROR msg =>
-          raise OPR_FAIL (INVALID_OPR, "Premise fact '" ^ name ^ "' not found: " ^ msg))
-      premise_names)
+    val prem_thms = resolve_simplify_premises ctxt premise_names
 
     (* Store original premise terms for comparison *)
     val orig_prem_terms = map Thm.prop_of prem_thms
@@ -3087,8 +3165,8 @@ fun INDUCT' (no_simp, (insts, ((arbitrary, taking), opt_rule))) first_vars
       val (auto_tamper, auto_fact') =
         if Config.get ctxt induct_auto_insert_facts
         then let
-            val ((_, facts), _) = context_of_leading_goal (print_stack SK)
-            val facts = map (fn (name, _) => (name, Proof_Context.get_thms ctxt name)) facts
+            val facts =
+              AList.make (Proof_Context.get_thms ctxt) (leading_fact_names ctxt SK)
             val tf = map (apsnd (map mark_dirty)) facts
                   |> filter (exists fst o snd)
                   |> filter_out (fn (n, _) => member (op =) explicit_names n)
@@ -3366,7 +3444,7 @@ val HAVE_CMD =
    does the same, via the `tl` on `conclude_goal`'s result. *)
 val is_term_marker = can Logic.dest_term
 
-fun gen_HAVE' mkG shows (ctxt0, HHF (st,items) :: S) =
+fun gen_HAVE' mkG assumptions shows (ctxt0, HHF (st,items) :: S) =
       let
           val s01 = mkG ctxt0
           val ctxt01_raw = Proof.context_of s01
@@ -3415,10 +3493,25 @@ fun gen_HAVE' mkG shows (ctxt0, HHF (st,items) :: S) =
           val (fakes, _) = Proof_Context.note_thmss "" (binds ~~ map (fn x => [(x, [])]) preruns) ctxt0
           val items' = ([], fakes |> map (apsnd (map Thm.prop_of)) |> flatten_facts)
 
-          fun PRT _ t = BUNDL (items, [BLOCK t, print_stack [HHF (st, items')]])
+          (* Isar already fixed the variables and installed these facts.
+             Expose their actual propositions only inside the proof block.
+             The continuation sees the exported result instead. *)
+          val facts = Proof_Context.facts_of ctxt01
+          fun assumption binding =
+            if Binding.is_empty binding then NONE
+            else
+              let val name = Proof_Context.full_name ctxt01 binding
+              in
+                Facts.lookup (Context.Proof ctxt01) facts name
+                |> Option.map (fn {thms, ...} => (name, map Thm.prop_of thms))
+              end
+          val premises = flatten_facts (map_filter assumption assumptions)
+          fun PRT _ t =
+            BUNDL (items, [BLOCK (prepend_print ([], premises) t),
+                           print_stack [HHF (st, items')]])
        in (ctxt01, HHF (goal, ([],[])) :: ENDBLK T_END :: MAGIC (CB, PRT, NO_PARAM) :: S)
       end
-  | gen_HAVE' _ _ _ = raise BROKEN_INVARIANT
+  | gen_HAVE' _ _ _ _ = raise BROKEN_INVARIANT
 
 fun gen_HAVE mkspec fixes assumes shows =
   timed_OPR 8 (
@@ -3437,7 +3530,7 @@ fun gen_HAVE mkspec fixes assumes shows =
                             if Binding.is_empty B then ((mkB(),atts),props) else origin ) shows
      in gen_HAVE' (mkspec {verbose = false, long = false, kind = ""} NONE (K I) Binding.empty_atts []
                   [Element.Fixes fixes, Element.Assumes assumes] (Element.Shows shows))
-                  shows' (ctxt', SK)
+                  (map (fst o fst) assumes) shows' (ctxt', SK)
     end ))
 
 val HAVE   = gen_HAVE Specification.schematic_theorem_cmd
@@ -3575,7 +3668,7 @@ fun SUFFICES' intro_bindings prep_prop raw_prop (ctxt0, HHF (st0raw, items0) :: 
   end
   | SUFFICES' _ _ _ _ = raise BROKEN_INVARIANT
 
-fun gen_SUFFICES mk_stmt raw_fixes raw_assumes raw_shows =
+fun gen_SUFFICES mk_stmt name_prems raw_fixes raw_assumes raw_shows =
   timed_OPR 8 (
      TRANSPARENT_INTRO'
   #> (fn (ctxt0, SK) =>
@@ -3630,9 +3723,14 @@ fun gen_SUFFICES mk_stmt raw_fixes raw_assumes raw_shows =
            additional quantifiers/premises beyond those from for_any/assumes. *)
         val intro_bindings' = case intro_bindings of NONE => NONE
               | SOME (var_names, prem_names) =>
-          let fun count (Const(\<^const_name>\<open>Trueprop\<close>, _) $ t) = count t
-                | count (Const(\<^const_name>\<open>HOL.All\<close>, _) $ Abs(_, _, body)) =
-                    apfst (fn n => n + 1) (count body)
+          let (* Match INTRO'' even when applying the predicate exposes an implication. *)
+              fun predicate_body (Abs (_, _, body)) = body
+                | predicate_body pred = Term.incr_boundvars 1 pred $ Bound 0
+              fun count (Const(\<^const_name>\<open>Trueprop\<close>, _) $ t) = count t
+                | count (Const(\<^const_name>\<open>HOL.All\<close>, _) $ pred) =
+                    apfst (fn n => n + 1) (count (predicate_body pred))
+                | count (Const(\<^const_name>\<open>Set.Ball\<close>, _) $ _ $ pred) =
+                    apply2 (fn n => n + 1) (count (predicate_body pred))
                 | count (Const(\<^const_name>\<open>HOL.implies\<close>, _) $ _ $ body) =
                     apsnd (fn n => n + 1) (count body)
                 | count _ = (0, 0)
@@ -3652,16 +3750,22 @@ fun gen_SUFFICES mk_stmt raw_fixes raw_assumes raw_shows =
               val var_names' = if nv > 0 andalso nv < nq
                       then SOME (the_default [] var_names @ replicate (nq - nv) NONE)
                       else var_names
-              val prem_names' = if nn > 0 andalso nn < np
-                      then SOME (the_default [] prem_names @ replicate (np - nn) NONE)
-                      else prem_names
+              (* Name all slots at block entry so END and SORRY share the
+                 same bindings, even with fixes and no explicit assumptions. *)
+              val slots = the_default [] prem_names @ replicate (np - nn) NONE
+              val prem_names' =
+                if np = 0 then prem_names
+                else case name_prems of
+                  SOME f => SOME (map SOME (f ctxt0 slots))
+                | NONE => if nn > 0 then SOME slots else prem_names
           in SOME (var_names', prem_names') end
 
     in SUFFICES' intro_bindings' (K I) hol_prop (ctxt0, SK)
     end ))
 
-val SUFFICES   = gen_SUFFICES Proof_Context.read_stmt
-val SUFFICES'' = gen_SUFFICES Proof_Context.cert_stmt
+val SUFFICES   = gen_SUFFICES Proof_Context.read_stmt NONE
+fun SUFFICES_named f = gen_SUFFICES Proof_Context.read_stmt (SOME f)
+val SUFFICES'' = gen_SUFFICES Proof_Context.cert_stmt NONE
 
 val SUFFICES_CMD =
     Parse_Spec.statement -- Parse_Spec.if_statement -- Parse.for_fixes
@@ -3757,7 +3861,7 @@ val INST_VAR_CMD =
 
 (* Instantiate universal quantifiers in a rule and discharge its premises left-to-right.
    The result is bound as a local fact in the proof context. *)
-fun SPECIALIZE' prep_thms prep_insts opt_name raw_rules raw_insts raw_facts
+fun SPECIALIZE' prep_thms prep_insts prep_slots opt_name raw_rules raw_insts raw_facts
                 (ctxt, HHF (st, items) :: SK) =
   let
     (* 1. Resolve the rule (a rule-ref suffix like [xwhere ..., xOF ...] is
@@ -3792,10 +3896,10 @@ fun SPECIALIZE' prep_thms prep_insts opt_name raw_rules raw_insts raw_facts
        failure it retries with the rulified fact, then (prove_discharge)
        proves the premise via insert_tac + fast_mepo_tac, and raises an
        ERROR carrying the Unify_Diagnostic explanation when all fail. *)
-    val facts = prep_thms ctxt raw_facts
+    val facts = prep_slots ctxt raw_facts
                  handle ERROR msg => raise OPR_FAIL (INVALID_OPR, msg)
     val result = if null facts then rule'
-                 else Minilang_Aux.xOF true ctxt (map SOME facts) rule'
+                 else Minilang_Aux.xOF true ctxt facts rule'
                       handle ERROR msg => raise OPR_FAIL (INVALID_OPR, msg)
 
     (* 4. Generate name if not provided *)
@@ -3813,10 +3917,10 @@ fun SPECIALIZE' prep_thms prep_insts opt_name raw_rules raw_insts raw_facts
   in
     (ctxt'', HHF (st, cat_items ([], flattened) items) :: SK)
   end
-  | SPECIALIZE' _ _ _ _ _ _ _ = raise BROKEN_INVARIANT
+  | SPECIALIZE' _ _ _ _ _ _ _ _ = raise BROKEN_INVARIANT
 
-fun gen_SPECIALIZE prep_thms prep_insts opt_name raw_rules raw_insts raw_facts =
-  timed_OPR 8 (SPECIALIZE' prep_thms prep_insts opt_name raw_rules raw_insts raw_facts)
+fun gen_SPECIALIZE prep_thms prep_insts prep_slots opt_name raw_rules raw_insts raw_facts =
+  timed_OPR 8 (SPECIALIZE' prep_thms prep_insts prep_slots opt_name raw_rules raw_insts raw_facts)
 
 fun read_inst_terms ctxt raw_insts =
   let
@@ -3829,8 +3933,10 @@ fun read_inst_terms ctxt raw_insts =
       (Proof_Context.set_mode Proof_Context.mode_pattern ctxt) raws
   in (vns ~~ terms, tinsts) end
 
-val SPECIALIZE   = gen_SPECIALIZE Attrib.eval_thms read_inst_terms
-val SPECIALIZE'' = gen_SPECIALIZE (K I) (K I)
+val SPECIALIZE = gen_SPECIALIZE Attrib.eval_thms read_inst_terms
+  (fn ctxt => map SOME o Attrib.eval_thms ctxt)
+val SPECIALIZE'' = gen_SPECIALIZE (K I) (K I) (K (map SOME))
+val SPECIALIZE_slots = gen_SPECIALIZE (K I) (K I) (K I)
 
 local
   val ident = Parse.token
@@ -4052,7 +4158,29 @@ fun CONSIDER'i raw_dnf (ctxt0, HHF (st0, items0) :: S) =
   end
   | CONSIDER'i _ _ = raise BROKEN_INVARIANT
 
-fun CONSIDER' raw_dnf = CONSIDER'i raw_dnf o TRANSPARENT_INTRO'
+(* A case proves only the leading goal. If each case receives the outer
+   siblings as well, NEXT advances to a sibling inside that case instead
+   of returning through its continuation. Keep single-clause OBTAIN intact. *)
+fun consider_leading clauses (stack as (ctxt, HHF (st, items) :: rest)) =
+      if length clauses < 2 orelse num_goals_of' st <= 1 then CONSIDER'i clauses stack
+      else
+        let
+          val goal = Goal.init (Thm.cprem_of st 1) |> init_goal ctxt
+          fun resume ctxt' (proved, _, tail, _) =
+            let
+              val result = Goal.conclude proved
+                |> singleton (Proof_Context.export ctxt' ctxt)
+                |> finalize_goal ctxt
+                |> powerful_MP ctxt st
+            in (ctxt, HHF (result, items) :: tail) end
+          fun render _ tree = cat_tree tree (print_stack [HHF (st, items)])
+        in
+          CONSIDER'i clauses
+            (ctxt, HHF (goal, empty_items) :: MAGIC (resume, render, NO_PARAM) :: rest)
+        end
+  | consider_leading _ _ = raise BROKEN_INVARIANT
+
+fun CONSIDER' raw_dnf = consider_leading raw_dnf o TRANSPARENT_INTRO'
 
 val structured_statement =
   Parse_Spec.statement -- Parse_Spec.if_statement' -- Parse.for_fixes

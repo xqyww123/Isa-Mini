@@ -351,7 +351,7 @@ def test_every_derived_form_carries_the_user_operation_and_no_ref(registries):
 
 def test_the_deepseek_form_of_the_base_drops_exactly_the_sub_proof_fields():
     """Pins the rule on the base schema: every operation keeps its properties minus
-    `proof`/`proofs`, and Branch's case objects lose exactly `proof`."""
+    their nested proof fields, and Branch's case objects lose exactly `proof`."""
     form = _flatten_edit_schema_deepseek(BASE_EDIT_SCHEMA)
     mcp._assert_no_refs(form)
     members = {m["properties"]["operation"]["enum"][0]: m
@@ -359,7 +359,8 @@ def test_the_deepseek_form_of_the_base_drops_exactly_the_sub_proof_fields():
     for ref in BASE_EDIT_SCHEMA["$defs"]["Operation"]["anyOf"]:
         name = ref["$ref"].split("/")[-1]
         base_props = set(BASE_EDIT_SCHEMA["$defs"][name]["properties"])
-        assert set(members[name]["properties"]) == base_props - {"proof", "proofs"}, name
+        assert set(members[name]["properties"]) == base_props - {
+            "proof", "proofs", "exhaustiveness_proof"}, name
     case = members["Branch"]["properties"]["cases"]["items"]["properties"]
     base_case = BASE_EDIT_SCHEMA["$defs"]["Branch"]["properties"]["cases"]["items"]["properties"]
     assert set(case) == set(base_case) - {"proof"}

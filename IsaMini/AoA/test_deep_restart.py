@@ -54,6 +54,7 @@ def make_session(*, parent=None, role=None, runtime=None, cls=Session):
     else:
         s.runtime = Runtime()
     s._quit_info = None
+    s._total_calls_at_last_refresh = 0
     s._retry_count = 0
     s.max_retries = 5
     s.max_tool_calls = 10000

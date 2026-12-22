@@ -3,6 +3,7 @@ Tool response messages, error messages, and rejection texts.
 System/initial/retry prompts are methods on Session (model.py).
 """
 
+
 from . import model
 from .model import Node, NonLeaf_Node, Root
 from .model import tn, TOOL_EDIT, TOOL_DELETE
@@ -119,6 +120,27 @@ def _render_auto_intro_warning(session: 'model.Session', file: MyIO) -> None:
     )
 
 
+async def _write_edit_outline(root: Root, session: 'model.Session', file: MyIO) -> bool:
+    """Consume the accumulated changes once, after the last edit."""
+    file.write("Outline:\n")
+    await _write_quickview(session, file)
+    _render_auto_intro_warning(session, file)
+    finished = not session.proof_scope_unfinished_nodes()
+    if finished:
+        file.write("Congratulations! All goals are proven.\n")
+    root.reset()
+    return finished
+
+
+async def batch_edit_message(session: 'model.Session', lines: list[str],
+                             changed: bool) -> tuple[str, bool]:
+    file = MyIO(StringIO())
+    file.write("\n".join(lines) + "\n")
+    _write_newly_completed(session, file)
+    finished = changed and await _write_edit_outline(session.root, session, file)
+    return file.getvalue(), finished
+
+
 async def edit_message(
     root: Root,
     outcome: 'model.EditOutcome',
@@ -151,14 +173,7 @@ async def edit_message(
             file.write(f"  - {w}\n")
         session.warnings.clear()
     if outcome.committed:
-        file.write("Outline:\n")
-        await _write_quickview(session, file)
-        _render_auto_intro_warning(session, file)
-        unfinished = session.proof_scope_unfinished_nodes()
-        if not unfinished:
-            file.write("Congratulations! All goals are proven.\n")
-            finished = True
-        root.reset()
+        finished = await _write_edit_outline(root, session, file)
     if failure is not None and not failure.is_error:
         file.write(failure.render(session._display_id, session._postprocess_outbound_text))
         file.write("\n")

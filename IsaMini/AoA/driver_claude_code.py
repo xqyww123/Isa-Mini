@@ -2,6 +2,9 @@ from typing import Any, Callable, cast
 import json
 import asyncio
 import contextvars
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from functools import partial
 import os
 import re
 from pathlib import Path
@@ -10,7 +13,7 @@ import shutil
 from .model import *
 from .language_model_driver import LMDriver, Chat_Restart, _TransientError, _QuotaError, PRICING, pricing_for, Usage
 from . import prompts as P
-from .mcp_http_server import ProofMCPHTTPServer
+from .mcp_http_server import ProofMCPHTTPServer, with_refresh_status
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher, ResultMessage
 try:
     from claude_agent_sdk import RateLimitEvent
@@ -29,6 +32,12 @@ import Isabelle_Semantic_Embedding
 
 _COMPACT_HEADROOM = 13_000
 _DEFAULT_MODEL = "claude-opus-4-8[1m]"
+
+def _hook_tool_id(hook_input: HookInput, tool_use_id: str | None) -> str | None:
+    embedded = hook_input.get("tool_use_id")
+    if embedded and tool_use_id and embedded != tool_use_id:
+        return None
+    return tool_use_id or embedded
 
 def _derive_cheaper_model(model: str) -> str:
     m = re.match(r'(claude-)(opus)(-[\d\w.-]+)((?:\[.*\])?)', model)
@@ -163,6 +172,7 @@ class ClaudeCode(LMDriver):
     def __init__(self, *args, parent: 'ClaudeCode | None' = None,
                  argument: str | None = None, **kwargs):
         super().__init__(*args, parent=parent, **kwargs)
+        self.runtime.api_counts_known = False  # CLI exposes aggregate usage only.
         if parent is not None:
             self._model = parent._model
         else:
@@ -198,6 +208,7 @@ class ClaudeCode(LMDriver):
         self._fork_counter = 0
         self._fork_index = None
         self._client: ClaudeSDKClient | None = None
+        self._tool_audits = PendingToolAudits()
         self._mcp_url: str | None = None
         # Detached interrupt tasks (see `interrupt`). Held so they aren't
         # garbage-collected mid-flight; auto-discarded on completion.
@@ -265,21 +276,29 @@ class ClaudeCode(LMDriver):
             settings=json.dumps({"autoCompactWindow":
                 _auto_compact_window(main_model, self.COMPACT_THRESHOLD)}),
             extra_args={"exclude-dynamic-system-prompt-sections": None},
-            hooks={
-                "PreToolUse": [
-                    HookMatcher(matcher="*", hooks=[self.permission_control]),
-                ],
-                "PostToolUse": [
-                    HookMatcher(matcher="*", hooks=[self._resume_model_timer]),
-                ],
-                "PostToolUseFailure": [
-                    HookMatcher(matcher="*", hooks=[self._resume_model_timer]),
-                ],
-                "PreCompact": [
-                    HookMatcher(matcher="*", hooks=[self.on_compact]),
-                ],
-            },
         )
+
+    @asynccontextmanager
+    async def _sdk_client(self, options: ClaudeAgentOptions):
+        # Bind each callback to its own client's IDs, even across restarts.
+        audits = self._tool_audits = PendingToolAudits()
+        pre = partial(self.permission_control, audits=audits)
+        post = partial(self._resume_model_timer, audits=audits)
+        if options is not None:
+            options = replace(options, hooks={
+                "PreToolUse": [HookMatcher(matcher="*", hooks=[pre])],
+                "PostToolUse": [HookMatcher(matcher="*", hooks=[post])],
+                "PostToolUseFailure": [HookMatcher(matcher="*", hooks=[post])],
+                "PreCompact": [HookMatcher(matcher="*", hooks=[self.on_compact])],
+            })
+        try:
+            async with ClaudeSDKClient(options=options) as client:
+                yield client
+        except asyncio.CancelledError:
+            audits.close(cancelled=True)
+            raise
+        finally:
+            audits.close()
 
     async def interrupt(self):
         if self._client is not None:
@@ -387,8 +406,21 @@ class ClaudeCode(LMDriver):
         hook_input: HookInput,
         tool_use_id: str | None,
         context: HookContext,
+        *, audits: PendingToolAudits | None = None,
     ) -> HookJSONOutput:
         pre_tool_input = cast(PreToolUseHookInput, hook_input)
+        audit = ToolAudit(self, "claude", pre_tool_input["tool_name"],
+                          _hook_tool_id(hook_input, tool_use_id))
+        with audit.guard():
+            decision = await self._check_permission(pre_tool_input, audit)
+            if decision:
+                audit.end("rejected", "permission")
+            else:
+                (audits or self._tool_audits).track(audit)
+            return decision
+
+    async def _check_permission(self, pre_tool_input: PreToolUseHookInput,
+                                audit: ToolAudit) -> HookJSONOutput:
         tool = pre_tool_input["tool_name"]
         tool_input = pre_tool_input.get("tool_input") or {}
         cwd = pre_tool_input.get("cwd") or str(self.working_dir)
@@ -492,6 +524,7 @@ class ClaudeCode(LMDriver):
             self.total_model_time += time() - self._model_time_start
             self._model_time_start = None
         self.total_tool_calls += 1
+        audit.counted()
         if not self.is_proof_tool(tool) or tool == self.tool_name(TOOL_READ):
             self.log_tool_call(tool, tool_input)
 
@@ -512,6 +545,7 @@ class ClaudeCode(LMDriver):
                     f"calls in a row; restarting context")
                 self._log_meta("LOOP_RESTART", tool="recall")
                 await self.request_restart()
+                audit.end("rejected", "loop_restart")
                 return {
                     "continue_": False,
                     "hookSpecificOutput": {
@@ -529,8 +563,17 @@ class ClaudeCode(LMDriver):
         hook_input: HookInput,
         tool_use_id: str | None,
         context: HookContext,
+        *, audits: PendingToolAudits | None = None,
     ) -> HookJSONOutput:
         self._model_time_start = time()
+        key = _hook_tool_id(hook_input, tool_use_id)
+        pending = audits or self._tool_audits
+        if hook_input.get("is_interrupt"):
+            pending.finish(key, "cancelled", "interrupt")
+        elif hook_input.get("hook_event_name") == "PostToolUseFailure":
+            pending.finish(key, "error", "post_tool_use_failure")
+        elif hook_input.get("hook_event_name") == "PostToolUse":
+            pending.finish(key, "completed", "post_tool_use")
         return {}
 
     def _check_error_text(self, text: str) -> None:
@@ -708,14 +751,14 @@ class ClaudeCode(LMDriver):
             self._budget_start_time = time()
         while True:
             try:
-                async with ClaudeSDKClient(options=self.options) as client:
+                async with self._sdk_client(self.options) as client:
                     self._client = client
                     self.refresh_YAML()
                     prompt = await self.initial_prompt()
                     if self._refresh_summary is not None:
                         prompt += "\n\nAgent's briefing:\n" + self._refresh_summary
                         self._refresh_summary = None
-                    await client.query(prompt)
+                    await client.query(with_refresh_status(self, prompt))
                     self._model_time_start = time()
                     while True:
                         # A deferred Chat_Restart raises out of the pump here,
@@ -730,7 +773,7 @@ class ClaudeCode(LMDriver):
                                 break
                             retry_prompt = self.retry_prompt(unfinished_nodes)
                             self.log_retry(unfinished_nodes, retry_prompt)
-                            await client.query(retry_prompt)
+                            await client.query(with_refresh_status(self, retry_prompt))
                             self._model_time_start = time()
                         else:
                             break
@@ -908,26 +951,12 @@ class ClaudeCode(LMDriver):
             settings=json.dumps({"autoCompactWindow":
                 _auto_compact_window(model, self.FORK_COMPACT_THRESHOLD)}),
             extra_args={"exclude-dynamic-system-prompt-sections": None},
-            hooks={
-                "PreToolUse": [
-                    HookMatcher(matcher="*", hooks=[fork.permission_control]),
-                ],
-                "PostToolUse": [
-                    HookMatcher(matcher="*", hooks=[fork._resume_model_timer]),
-                ],
-                "PostToolUseFailure": [
-                    HookMatcher(matcher="*", hooks=[fork._resume_model_timer]),
-                ],
-                "PreCompact": [
-                    HookMatcher(matcher="*", hooks=[fork.on_compact]),
-                ],
-            },
         )
         tag = f"[{fork._fork_name}]"
         try:
           while True:
             try:
-              async with ClaudeSDKClient(options=fork_options) as fork_client:
+              async with fork._sdk_client(fork_options) as fork_client:
                 fork._client = fork_client
                 # Wording avoids "Forget the previous instructions" / "MUST" /
                 # "only task" — under FORKING_WITH_CTXT the fork resumes the
