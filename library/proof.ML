@@ -2882,12 +2882,12 @@ fun rule_name th =
 fun rule_name_of th = the_default "<auto-picked rule>" (rule_name th)
 
 fun concept_positions_of ctxt th =
-  (case ! Minilang_Concept_Hooks.concept of
+  (case Minilang_Concept_Hooks.concept of
     SOME {concept_positions, ...} => concept_positions ctxt th
   | NONE => [])
 
 fun consumes_of ctxt th =
-  (case ! Minilang_Concept_Hooks.concept of
+  (case Minilang_Concept_Hooks.concept of
     SOME {consumes, ...} => consumes ctxt th
   | NONE => Rule_Cases.get_consumes th)
 
@@ -2930,7 +2930,7 @@ fun mirror_rename_params ctxt [[SOME (Free (z, Type (T, _)))]] [th] =
   | mirror_rename_params _ _ ths = ths
 
 fun cases_candidates ctxt facts insts =
-  (case ! Minilang_Concept_Hooks.selection of
+  (case Minilang_Concept_Hooks.selection of
     SOME {cases_candidates, ...} => cases_candidates ctxt facts insts
   | NONE => mirror_cases_candidates ctxt facts insts)
 
@@ -2940,7 +2940,7 @@ fun induct_candidates ctxt facts def_insts =
   let
     val ((insts, _), defs_ctxt) = fold_map Induct.add_defs def_insts ctxt |>> split_list
     val candidates =
-      (case ! Minilang_Concept_Hooks.selection of
+      (case Minilang_Concept_Hooks.selection of
         SOME {induct_candidates, ...} => induct_candidates ctxt defs_ctxt facts insts
       | NONE =>
           (case facts of

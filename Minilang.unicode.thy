@@ -37,7 +37,7 @@ definition ‹PROTECT X ≡ X›
 subsubsection ‹Isomorphic Atomize (ported from phi-system PLPR)›
 
 definition ‹pure_imp_embed ≡ (⟶)›
-definition pure_all_embed :: ‹('a ⇒ bool) ⇒ bool› (binder ‹∀⇩e⇩m⇩b⇩e⇩d › 10)
+definition pure_all_embed :: ‹('a ⇒ bool) ⇒ bool› (binder ‹∀ₑₘ⇩bₑ⇩d › 10)
     ― ‹We give it a binder syntax to prevent eta-contraction which
         deprives names of quantifier variables›
   where ‹pure_all_embed ≡ (All)›
@@ -90,6 +90,8 @@ ML_file ‹./library/aux.ML›
 ML_file ‹./library/function/proof_local_lthy.ML›
 ML_file ‹./library/function/proof_local_inductive.ML›
 ML_file ‹./library/function/proof_local_function.ML›
+ML_file ‹./library/concept_hooks.ML›
+
 ML_file ‹./library/proof.ML›
 
 
