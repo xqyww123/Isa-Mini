@@ -23,7 +23,7 @@ structure S = Phi_Proof_Store
 val thy = \<^theory>
 val path = S.store_path thy
 
-fun frames () = if File.is_file path then F.scan (Bytes.content (Bytes.read path)) else []
+fun frames () = if File.is_file path then rev (F.scan_file cons path []) else []
 fun puts_of id =
   map_filter (fn F.PUT (r as {id = id', ...}) => if id' = id then SOME r else NONE | _ => NONE)
              (frames ())
