@@ -238,6 +238,15 @@ def unnamed_have():
             "statement": {"english": "Truth", "conclusion": "True"}}
 
 
+def test_strict_null_thought_is_omission(session):
+    inner = dict(unnamed_have(), name="inner")
+    outer = dict(unnamed_have(), name="outer")
+    raw = edit([dict(outer, thought=None, proof=[dict(inner, thought=None)])])
+    del outer["thought"], inner["thought"]
+    assert mcp.normalize_edit(session, raw) == edit([dict(outer, proof=[inner])])
+    assert raw["proof_operations"][0]["thought"] is None
+
+
 @pytest.mark.asyncio
 async def test_missing_have_name_from_maximum_tree(session):
     model.bind_session_context(session)

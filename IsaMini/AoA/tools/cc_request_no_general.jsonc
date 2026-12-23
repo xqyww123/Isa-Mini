@@ -9,7 +9,7 @@
         "additionalProperties": false,
         "properties": {
           "description": { "type": "string", "description": "what the condition is and why your sub-goal needs it" },
-          "proposition": { "type": "string", "description": "Isabelle/HOL term with all literal numbers annotated with types" }
+          "proposition": { "type": "string", "description": "Isabelle/HOL term with literal numbers type-annotated" }
         },
         "required": ["description", "proposition"]
       }

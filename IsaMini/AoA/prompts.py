@@ -6,7 +6,7 @@ System/initial/retry prompts are methods on Session (model.py).
 
 from . import model
 from .model import Node, NonLeaf_Node, Root
-from .model import tn, TOOL_EDIT, TOOL_DELETE
+from .model import tn, TOOL_DELETE
 from io import StringIO
 from .helper import MyIO
 
@@ -14,7 +14,7 @@ from .helper import MyIO
 # MCP Tool Descriptions
 # ============================================================================
 
-EDIT_TOOL_DESCRIPTION = "Edit the proof.yaml file"
+EDIT_TOOL_DESCRIPTION = "Edit the proof tree."
 
 
 # ============================================================================
@@ -261,35 +261,20 @@ def tool_not_allowed_base(tool: str) -> str:
     return f"Tool `{tool}` is not allowed."
 
 
-def edit_tool_use_mcp_for_proof_yaml() -> str:
-    return f" You should use the `{tn(TOOL_EDIT)}` tool to edit proof.yaml."
+PLAN_FILES_ONLY = "Native file tools are restricted to Claude Code plan files."
 
-def edit_tool_only_proof_yaml() -> str:
-    return (
-        f" You cannot modify any files except proof.yaml, "
-        f"and you must use the `{tn(TOOL_EDIT)}` tool to edit it."
-    )
+
+def use_recall(tool: str) -> str:
+    return f" Use `{tool}` to recall the proof state."
+
+
+def use_edit(tool: str) -> str:
+    return f" Use `{tool}` to edit the proof tree."
+
 
 ASK_USER_QUESTION_REJECTION = (
     " You cannot ask the user any questions. "
     "You must complete the theorem proof independently."
 )
 
-BASH_REJECTION = (
-    " You cannot run any Bash command; "
-    "proof.yaml contains all the information you need."
-)
-
-
-# ============================================================================
-# Permission Control - Path Access Messages
-# ============================================================================
-
-def path_access_denied(tool: str, yaml_path: str, target_path: str) -> str:
-    """Message when tool tries to access a file other than the YAML file."""
-    return (
-        f"{tool} operation can only access ./proof.yaml, "
-        f"access denied for: {target_path}"
-    )
-
-
+BASH_REJECTION = " You cannot run Bash commands."

@@ -82,10 +82,7 @@ class Codex_Driver(LMDriver):
 
     # Agent-facing tool-name table. Every AoA proof tool is served by the `proof`
     # MCP server, which codex flattens to `mcp__proof__<id>` (see _MCP_TOOL_PREFIX).
-    # Built from ALL_PROOF_TOOLS so it can never drift from the tool set. Note there
-    # is NO `recall`->`Read` special case (unlike ClaudeCode): codex has no built-in
-    # Read — the native shell is disabled — so `recall` is the MCP tool
-    # `mcp__proof__recall`.
+    # Built from ALL_PROOF_TOOLS so it can never drift from the tool set.
     _TOOL_NAME_MAP = {t: _MCP_TOOL_PREFIX + t for t in ALL_PROOF_TOOLS}
 
 
@@ -236,12 +233,8 @@ class Codex_Driver(LMDriver):
 
     def _write_model_instructions(self, system_prompt: str | None):
         # Replace Codex's built-in base prompt with the role-aware AoA system
-        # prompt, passed via `-c model_instructions_file=`. The native shell is
-        # disabled (no file reads), so steer the agent to the `recall` tool.
-        text = (system_prompt or "") + (
-            "\n\nYou cannot read files from disk. Ignore any instruction to read "
-            f"or open `proof.yaml`; obtain the current proof state ONLY by calling "
-            f"the `{self.tool_name(TOOL_READ)}` tool.\n")
+        # prompt, passed via `-c model_instructions_file=`.
+        text = (system_prompt or "") + "\n\nYou cannot read files from disk.\n"
         path = os.path.join(
             self._codex_home_dir, f"model_instructions_{self._session_id}.md")
         with open(path, "w", encoding="utf-8") as f:

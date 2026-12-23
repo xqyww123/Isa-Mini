@@ -193,10 +193,12 @@ def test_missing_have_name_repaired_before_mcp_validation(era, executed):
     session.root = Mock()
     session._log_meta = Mock()
     have = unnamed_have()
+    have.pop("thought")
 
     async def calls(client):
         schema = next(wire(t)["inputSchema"] for t in (await client.list_tools()).tools if t.name == "edit")
         assert "name" in schema["$defs"]["Have"]["required"]
+        assert "thought" not in schema["$defs"]["Have"]["required"]
         return wire(await client.call_tool("edit", edit([have])))
 
     result = asyncio.run(served(session, era, calls))

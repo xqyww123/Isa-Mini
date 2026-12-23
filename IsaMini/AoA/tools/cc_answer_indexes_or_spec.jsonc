@@ -8,7 +8,7 @@
     },
     "statement": {
       "type": "string",
-      "description": "An Isabelle proposition to prove in-line. All numeric literals MUST be type-annotated, e.g. `(2::nat)` not `2`."
+      "description": "An Isabelle proposition to prove in-line, with literal numbers type-annotated, e.g. `(2::nat)` instead of `2`."
     }
   },
   "additionalProperties": false

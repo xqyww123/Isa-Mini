@@ -476,15 +476,12 @@ target goal's hints there through the same helper.
 shown are the quickviews: the `Outline:` of an `edit` that commits and of a
 `delete` (`_write_quickview`), the `Overall:` of every `subagent` response
 (`subagent_overall` calls `proof_scope_root.quickview` directly), and the
-interaction prompts that call `quickview_proof_scope`. The surfaces that
-print footers without marking are the full prints: `proof.yaml`
-(`print_proof_scope`, written at session start by `refresh_YAML` and after
-every tool call — the initial prompt tells the agent to read it and embeds
-no proof render itself) and the `print_string` renders (the archive of a
-removed node, the log snapshot). A hint therefore first appears in the
-`proof.yaml` or the quickview that follows the goal's creation, and the
-initial goal's hints are in the first `proof.yaml`. The system prompt is
-not touched.
+interaction prompts that call `quickview_proof_scope`. Full renders print
+footers without marking hints as shown. These include `proof.yaml`, the
+scoped proof in each agent's initial message and the `print_string` renders
+for archived nodes and log snapshots. Both the main agent and
+workers receive the same `print_proof_scope` output directly, including any
+hints on the initial goal. Both can recall the current proof later.
 
 So a goal hint is shown exactly where the view asks the agent to prove its
 goal. A goal whose proof is complete has no such footer and gets no hint;

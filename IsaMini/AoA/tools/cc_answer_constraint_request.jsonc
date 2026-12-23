@@ -13,7 +13,7 @@
         "additionalProperties": false,
         "properties": {
           "name": { "type": "string" },
-          "term": { "type": "string", "description": "Isabelle/HOL term with all literal numbers annotated with types" }
+          "term": { "type": "string", "description": "Isabelle/HOL term with literal numbers type-annotated" }
         },
         "required": ["name", "term"]
       }

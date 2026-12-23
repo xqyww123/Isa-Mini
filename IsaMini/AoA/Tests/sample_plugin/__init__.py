@@ -33,7 +33,7 @@ class Apply(UserNode, SubgoalMaker):
             "thought": {"$ref": "#/$defs/Thought"},
             "method": {"type": "string",
                        "description": "Isabelle method text, e.g. `(simp add: foo)`"}},
-        "required": ["operation", "thought", "method"]}
+        "required": ["operation", "method"]}
 
     def __init__(self, config, arg: Apply_ToolArg):
         super().__init__(config, arg.get("thought", ""), [])
@@ -96,7 +96,7 @@ class HaveText(UserNode, StdBlock):
             "name": {"type": "string", "description": "the name of the claimed fact"},
             "statement": {"type": "string", "description": "the Isabelle proposition"},
             "proof": {"$ref": "#/$defs/Proof"}},
-        "required": ["operation", "thought", "name", "statement"]}
+        "required": ["operation", "name", "statement"]}
 
     def __init__(self, config, arg: HaveText_ToolArg, parsed_proof):
         super().__init__(config, arg.get("thought", ""), [])
@@ -145,7 +145,7 @@ class TwoGoals(UserNode, Leaf):
         "properties": {
             "operation": {"const": "TwoGoals", "type": "string"},
             "thought": {"$ref": "#/$defs/Thought"}},
-        "required": ["operation", "thought"]}
+        "required": ["operation"]}
 
     def __init__(self, config, arg: TwoGoals_ToolArg):
         super().__init__(config, arg.get("thought", ""))
@@ -185,7 +185,7 @@ class Consider(UserNode, SubgoalMaker):
             "thought": {"$ref": "#/$defs/Thought"},
             "first": {"type": "string", "description": "the first case, an Isabelle proposition"},
             "second": {"type": "string", "description": "the second case"}},
-        "required": ["operation", "thought", "first", "second"]}
+        "required": ["operation", "first", "second"]}
 
     def __init__(self, config, arg: Consider_ToolArg):
         super().__init__(config, arg.get("thought", ""), [])

@@ -43,8 +43,7 @@ AGENT_EXPR_LIMIT = 200
 AGENT_GOAL_CHAR_LIMIT = 400
 
 # Runaway-loop guard: this many back-to-back identical tool calls from the main
-# agent forces a context restart. Shared by ToolExecutor.execute (proof tools)
-# and ClaudeCode.permission_control (SDK-native recall/Read).
+# agent forces a context restart. Handled by ToolExecutor.execute for all drivers.
 LOOP_REPEAT_THRESHOLD = 5
 
 LONG_GOAL_HINT = (
@@ -941,10 +940,12 @@ class CannotEdit_EvaluationFailed(CannotEdit):
 
 
 class GoalIsNontrivial(CannotEdit):
-    """Raised by `Obvious.__init__` when the parent goal is non-trivial."""
-    _message = ("You cannot claim the goal is obvious again. "
-                "You must provide step-by-step proofs.")
+    """The same search already failed, or both attempts were used."""
     def __init__(self, parent: 'Node', **kw):
+        self._message = (
+            "Obvious already failed with these facts. Try different facts or provide a step-by-step proof."
+            if len(parent._obvious_failures) == 1 else
+            "Obvious failed twice on this goal. Provide a step-by-step proof.")
         super().__init__(target_step=parent.id, **kw)
         self.parent = parent
     def _reason(self, display_id: 'Callable[[str], str]',
@@ -1522,6 +1523,12 @@ class SH_PRF_Msg(Message):
         self.method = method
         self.times_ms = times_ms
 
+class Used_Lemmas_Msg(Message):
+    """New named theorem dependencies recorded by Isabelle for a live step."""
+    def __init__(self, names: Sequence[str]):
+        super().__init__()
+        self.names = tuple(names)
+
 class FACT_PRF_Msg(Message):
     """Proof method string and the (thread CPU ms, wall ms) of the replay that
     produced it for a FactInTime (prove-in-time) fact, keyed by its assigned
@@ -1599,6 +1606,8 @@ def unpack_message(data, user_cls: 'type[UserNode] | None') -> Message:
             return FACT_PRF_Msg(fact_name, method, times_ms)
         case (22, (cpu_ms, wall_ms)):
             return Tactic_Times_Msg((cpu_ms, wall_ms))
+        case (23, names):
+            return Used_Lemmas_Msg(names)
         case (21, x):
             if user_cls is None:
                 raise InternalError(f"BUG: a message of a user operation arrived for a built-in step: {data}")
@@ -2911,16 +2920,6 @@ class Minilang_State:
                 EvaluationStatus.Failure(time() - now, FailureReason(''.join(err.errors))))
             raise
 
-    async def concat_statement(self, fixes: list[tuple[str, str]],
-                               assumes: list[str], concl: str) -> str:
-        """Assemble for_any + premises + conclusion into a single Isabelle term string."""
-        result = await self.connection.callback("IsaMini.concat_statement",
-            (self.name,
-             [(ascii_of_unicode(n), ascii_of_unicode(t)) for n, t in fixes],
-             [ascii_of_unicode(a) for a in assumes],
-             ascii_of_unicode(concl)))
-        return pretty_unicode(result)
-
     async def fact_propositions(self, names: list[str]) -> list[tuple[str, str]]:
         """Resolve fact names to (name, standard-printed proposition) in this state's context.
         Names that don't resolve are dropped by the ML side. Propositions are raw Isabelle
@@ -4014,9 +4013,8 @@ class Interaction_RetrieveForProof(Interaction_Retrieve):
         else:
             file.write(f"\nCall `{_atn}` with the `indexes` of all matching {title}.\n")
         file.write(f"Otherwise, if none matches but the statement is trivially provable, "
-                   f"formalize the statement into Isabelle propositions and call `{_atn}` with `statement`. "
-                   "IMPORTANT: all numeric literals MUST be type-annotated, "
-                   "example: `(2::nat)` not `2`.\n")
+                   "formalize it as an Isabelle proposition with literal numbers type-annotated "
+                   f"(e.g. `(2::nat)` instead of `2`) and call `{_atn}` with `statement`.\n")
         if self.k >= self.FINAL_K:
             file.write(f"If none of the above applies, call `{_atn}` with no fields to give up "
                        "the search and prove the statement yourself later.\n")
@@ -4399,26 +4397,18 @@ class EditOutcome:
             await node._cancel(failed_id)
             cancelled = True
         if not cancelled:
+            if (node.status.status == EvaluationStatus.Status.SUCCESS
+                    and node.parent is not None and not isinstance(node, Obvious)):
+                node.parent._invalidate_searches_from()
             await node._refresh_all_after_me()
         self.committed.append(node)
         if cancelled or node.status.status != EvaluationStatus.Status.FAILURE:
             return (EditFailureBehavior.CONTINUE, cancelled)
         behavior, _ = node._on_edit_failure(self)
         if behavior is EditFailureBehavior.TERMINATE_AND_REVERT:
-            parent = node.parent
+            # A reverted edit leaves the previous goal in place. Preserve
+            # both its earlier failures and any new failed Obvious attempt.
             rp = node._delete_me()
-            # The reverted node's refresh may have set _is_trivial on its
-            # parent.  Clearing it here used to make an auto-reverted single-op
-            # fill the one route by which an identical bare Obvious retry got
-            # through, while every other route (empty slot, amend, delete-then-
-            # fill) was blocked.  A failed Obvious leaving the tree is not news
-            # about the goal, so keep the verdict; anything else that leaves is.
-            # (FAILURE, not "not SUCCESS": a CANCELLED node never reached the
-            # point where the verdict is written.)
-            if parent is not None and not (
-                    isinstance(node, Obvious)
-                    and node.status.status is EvaluationStatus.Status.FAILURE):
-                parent._is_trivial = None
             await rp._refresh_me_alone(auto_intro=False)
             if rp.parent is not None:
                 await rp._refresh_all_after_me()
@@ -4453,6 +4443,9 @@ class Resolved_Slot:
     slot_id: step
 
 Resolved_Step = Resolved_Node | Resolved_Slot
+
+type _ObviousFacts = frozenset[tuple[str, str]]
+type _SearchFailures = dict[_ObviousFacts, FailureReason]
 
 class Node(ABC):
     parent: 'NonLeaf_Node | None'
@@ -4489,7 +4482,12 @@ class Node(ABC):
         self._first_time = True
         self._cancelled_by: str | None = None
         self._has_considered_auto_intro = False
-        self._is_trivial: bool | None = None
+        # Replace rather than mutate so rollback can restore the history
+        # by reference. Keep only failures of complete searches at this goal.
+        self._obvious_failures: _SearchFailures = {}
+        # A proof inserted before an existing successful step has a
+        # different input state from the open tail of its containing block.
+        self._obvious_before: _SearchFailures = {}
         self.age = session.age
         self.line = 0
         self._prev_eval_status: tuple[EvaluationStatus.Status, str | None] | None = None
@@ -4503,7 +4501,8 @@ class Node(ABC):
         """Called when a predecessor is amended or inserted, meaning
         the proof state flowing into this node may have changed.
         Override to clear caches that depend on upstream state."""
-        self._is_trivial = None
+        self._obvious_failures = {}
+        self._obvious_before = {}
 
     async def _execute_opr(self, from_state: 'Minilang_State',
                            opr: 'Minilang_Operation',
@@ -4815,6 +4814,28 @@ class Node(ABC):
             raise InternalError("Don't know how to refresh a node and all its after nodes when the node's parent is none")
         else:
             await self.parent._refresh_all_children_after(self, _status_can_continue(self.status.status))
+    def _prepare_search_history(self, parent: 'NonLeaf_Node', op: Parsed_Opr) -> Callable[[], None]:
+        """Save affected searches until insertion or amendment commits."""
+        if op.cls is not Obvious:
+            return parent._invalidate_searches_from(self)
+        # A failed tail did not advance the state. Inserting or amending
+        # there is another attempt at the open goal. An earlier position
+        # instead has its own history, shared by insert and amend.
+        tail = self.status.status != EvaluationStatus.Status.SUCCESS
+        history = parent._obvious_failures if tail else self._obvious_before
+        restore = parent._invalidate_searches_from(self)
+        parent._obvious_failures = history
+
+        def rollback() -> None:
+            attempted = parent._obvious_failures
+            restore()
+            if tail:
+                parent._obvious_failures = attempted
+            else:
+                self._obvious_before = attempted
+
+        return rollback
+
     async def insert_before_me(
         self, gns: 'list[Parsed_Opr]',
         op: 'EditOperation' = EditOperation.INSERT,
@@ -4834,8 +4855,10 @@ class Node(ABC):
         if not gns:
             return outcome
         parent = self.parent
+        undo = self._prepare_search_history(parent, gns[0])
         result = await parent._insert_before_child(self, gns)
         if result.error is not None and not result.created:
+            undo()
             e = result.error
             e.operation = op
             e.unapplied_oprs = list(gns)
@@ -4872,6 +4895,8 @@ class Node(ABC):
                 for j in range(len(result.created) - 1, i, -1):
                     parent._remove_child(result.created[j])
                 rp = node._delete_me()
+                if not i:
+                    undo()
                 await rp._refresh_me_alone(auto_intro=False)
                 if rp.parent is not None:
                     await rp._refresh_all_after_me()
@@ -5115,12 +5140,8 @@ class Node(ABC):
                 rp = child._delete_me()
                 while i < len(node.sub_nodes):
                     node._delete_child(node.sub_nodes[i])
-                # Same rule as the auto-revert path above: a failed Obvious
-                # leaving the tree does not retract its verdict on the goal.
-                if not any(isinstance(d, Obvious)
-                           and d.status.status is EvaluationStatus.Status.FAILURE
-                           for d in doomed):
-                    node._is_trivial = None
+                # Only failed and cancelled steps are removed by fill.
+                # They did not advance the input state of the open goal.
                 break
         if rp is not None and _status_can_continue(rp.status.status):
             await rp._refresh_me_alone(auto_intro=False)
@@ -5301,6 +5322,9 @@ class Node(ABC):
         deleted_ids = seen
         refresh_points: list['Node'] = []
         for node in nodes:
+            parent = node.parent
+            if parent is not None and node.status.status is EvaluationStatus.Status.SUCCESS:
+                parent._invalidate_searches_from(node)
             rp = node._delete_me()
             refresh_points.append(rp)
         # Filter out refresh points that were themselves deleted
@@ -5340,10 +5364,12 @@ class Node(ABC):
             return outcome, self
         if not gns:
             return outcome, self
+        undo = self._prepare_search_history(self.parent, gns[0])
         if len(gns) == 1:
             try:
                 new_node, old, saved = await self.parent._amend_child(self, gns[0])
             except (GoalIsNontrivial, ProofTreeTooDeep, CannotEdit_NonDeclarative) as e:
+                undo()
                 if isinstance(e, ProofTreeTooDeep):
                     the_session()._depth_limit_exceeded = True
                 e.operation = op
@@ -5371,6 +5397,7 @@ class Node(ABC):
                                     child.parent = old
                             parent.sub_nodes[i] = old
                             old.parent = parent
+                            undo()
                             if parent._can_continue_before_child(old):
                                 await old._refresh_me_alone(auto_intro=False)
                             else:
@@ -5409,7 +5436,6 @@ class Node(ABC):
                         else None)
         # Keep the detached subtree and its parked workers until commit.
         original = parent.sub_nodes.copy()
-        was_trivial = parent._is_trivial
         intros = the_session().auto_intro_nodes
         intro_count = len(intros)
         rp = self._delete_me()
@@ -5428,7 +5454,7 @@ class Node(ABC):
                 detached.extend(drops.pop().undo())
             detached.extend(parent.sub_nodes)
             parent.sub_nodes[:] = original
-            parent._is_trivial = was_trivial
+            undo()
             del intros[intro_count:]
             # Insertion can shift an original sibling past a saved truncation
             # index. Only the restored list tells us which nodes really left.
@@ -5697,6 +5723,45 @@ class NonLeaf_Node(Node):
         # catches NodeReplaced (set by `_refresh_child_replace_aware`); an
         # InferenceRule child checks this before self-replacing.
         self._child_replace_enabled = False
+    def _invalidate_searches_from(self, first: Node | None = None) -> Callable[[], None]:
+        """Clear the affected goal and downstream searches, returning rollback.
+
+        Appending a step changes the tail goal only. Replacing a step also
+        changes the context of inherited children and later steps. Sibling
+        case goals are independent. A global declaration affects every goal.
+        """
+        saved: list[tuple[Node, _SearchFailures, _SearchFailures]] = []
+
+        def clear(node: Node) -> None:
+            saved.append((node, node._obvious_failures, node._obvious_before))
+            node._obvious_failures = {}
+            if node is not self:
+                node._obvious_before = {}
+
+        def subtree(node: Node) -> None:
+            clear(node)
+            if isinstance(node, NonLeaf_Node):
+                for child in node.sub_nodes:
+                    subtree(child)
+
+        clear(self)
+        if first is not None:
+            if isinstance(first, GoalNode):
+                subtree(first)
+            else:
+                for sibling in self.sub_nodes[self.sub_nodes.index(first):]:
+                    subtree(sibling)
+        if isinstance(self, GlobalEnv) and self.parent is not None:
+            for goal in self.parent.sub_nodes[1:]:
+                subtree(goal)
+
+        def undo() -> None:
+            for node, history, before in saved:
+                node._obvious_failures = history
+                node._obvious_before = before
+
+        return undo
+
     def _on_upstream_change(self) -> None:
         super()._on_upstream_change()
         for child in self.sub_nodes:
@@ -5910,7 +5975,8 @@ class NonLeaf_Node(Node):
                 error = e
                 break
             created.append(node)
-            self._is_trivial = None
+            if not isinstance(node, Obvious):
+                self._obvious_failures = {}
         if created:
             existing_ids = {id(x) for x in self.sub_nodes}
             for node in created:
@@ -6049,13 +6115,6 @@ class NonLeaf_Node(Node):
                 config = NodeConfig(child.local_step, await child.ml_state.clone(None), self)
                 new_node = gn.factory(config)
                 self.sub_nodes[i] = new_node
-                # No guard here, unlike the two removal paths: amending an
-                # Obvious into another Obvious never reaches this line (the
-                # constructor above raises GoalIsNontrivial first), and amending
-                # it into anything else genuinely changes the context — the
-                # model is doing exactly what the block was pushing it towards,
-                # and the Obvious it appends next must not be blocked.
-                self._is_trivial = None
                 for sibling in self.sub_nodes[i+1:]:
                     sibling._on_upstream_change()
                 # Non-destructive amend: the worker handle (if any) STAYS on
@@ -6204,32 +6263,28 @@ class StdBlock(NonLeaf_Node):
             output.append(opr)
         return output
 
-    async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
-        # Re-read `beginning_opr` here instead of taking it as an arg:
-        # overrides (e.g. CaseSplit_Like) can do async preparation first
-        # (setting cached state on `self`) and let this super-call read
-        # the updated opr fresh, without having to rebuild anything.
-        # Invariant: `_refresh_me_alone` only calls this when the opr
-        # is a concrete `Minilang_Operation` (None / FailureReason are
-        # dispatched separately).
-        opr = self.beginning_opr()
-        assert isinstance(opr, Minilang_Operation), \
-            f"_refresh_the_beginning_opr expects a Minilang_Operation, got {type(opr).__name__}"
-        # The gate seam (P11/S1): consult `can_operate_on_schematic_goal`
-        # after the concrete beginning op is known (CaseSplit_Like resolves
-        # its rule in overrides before this point) and before it executes.
-        # Gate-internal RPC failures (e.g. a lost state) take the same
-        # failure channel as execution errors — a clean node FAILURE, not a
-        # raw exception escaping the refresh.
+    async def _prepare_beginning_opr(self) -> FailureReason | None:
+        """Resolve arguments before execution, while the child tree is untouched."""
+        return None
+
+    async def _refresh_the_beginning_opr(self) -> FailureReason | None:
+        # Keep RPC errors local to this step so ancestors finish recording
+        # their successful beginnings. Leave post-execution changes such as
+        # attaching a proof outside this exception boundary.
         try:
+            failure = await self._prepare_beginning_opr()
+            if failure is not None:
+                return failure
+            # Preparation may have resolved a different rule.
+            opr = self.beginning_opr()
+            assert isinstance(opr, Minilang_Operation)
             gate_reason = await self.can_operate_on_schematic_goal(self.ml_state, opr)
-        except IsabelleError as err:
-            return self._beginning_opr_err_msgs(err)
-        if gate_reason is not None:
-            return FailureReason(gate_reason)
-        try:
+            if gate_reason is not None:
+                return FailureReason(gate_reason)
             await self._execute_opr(self.ml_state, opr, self._state_after_beginning())
             return None
+        except IsabelleInterrupt:
+            raise
         except IsabelleError as err:
             return self._beginning_opr_err_msgs(err)
     async def _refresh_footer(self) -> FailureReason | None:
@@ -6561,38 +6616,46 @@ class StdBlock(NonLeaf_Node):
         does that."""
         if self._proof is not None:
             inherited = list(self.sub_nodes)
-            # Preserve the post-beginning state: when sub_nodes is non-empty
-            # (inherited via _amend_from), the super()._refresh_the_beginning_opr
-            # call just wrote the post-beginning state into sub_nodes[0].ml_state
-            # (because `_state_after_beginning()` returned that pointer).  After
-            # we wipe sub_nodes below, `_state_after_beginning()` would fall
-            # back to `_state_before_ending_`, which still holds the STALE
-            # pre-beginning state.  Sync it here so newly-attached children
-            # clone a valid post-beginning state.
+            # The opener wrote to the first inherited child's input, when
+            # present. Use one stable source for all of the new children.
             if inherited:
                 await inherited[0].ml_state.clone(self._state_before_ending_)
-            self.sub_nodes = []
-            gns = list(self._proof)
-            self._proof = None
-            if auto_intro:
-                intro = await self._make_automatic_intro(
-                    self._state_after_beginning(), self._local_step_of_next_proof_step(), gns)
+            # Keep the inherited children and the submitted proof available
+            # until the new inputs are ready.
+            source = self._state_before_ending_
+            intro = await self._make_automatic_intro(source, "1", self._proof) if auto_intro else None
+            children: list[Node] = [intro] if intro is not None else []
+            failure = None
+            try:
+                for gn in self._proof:
+                    step = incr_id_major(children[-1].local_step) if children else "1"
+                    state = await source.clone(None)
+                    try:
+                        child = gn.factory(NodeConfig(step, state, self))
+                    except (ProofTreeTooDeep, GoalIsNontrivial) as err:
+                        await state.reset()
+                        if isinstance(err, ProofTreeTooDeep):
+                            the_session()._depth_limit_exceeded = True
+                            failure = FailureReason("Proof tree depth exceeds the limit")
+                        else:
+                            failure = FailureReason(
+                                "Nested proof contains Obvious on a goal that is not "
+                                "trivially provable")
+                        break
+                    children.append(child)
+            except (IsabelleError, asyncio.CancelledError) as err:
                 if intro is not None:
-                    self.sub_nodes.append(intro)
-            for gn in gns:
-                local_step = self._local_step_of_next_proof_step()
-                ml_state = await self._state_after_beginning().clone(None)
-                sub_config = NodeConfig(local_step, ml_state, self)
-                try:
-                    new_child = gn.factory(sub_config)
-                except ProofTreeTooDeep:
-                    the_session()._depth_limit_exceeded = True
-                    return FailureReason("Proof tree depth exceeds the limit")
-                except GoalIsNontrivial:
-                    return FailureReason(
-                        "Nested proof contains Obvious on a goal that is not "
-                        "trivially provable")
-                self.sub_nodes.append(new_child)
+                    the_session().auto_intro_nodes.remove(intro)
+                # An interrupted procedure may have lost its RPC channel.
+                # Do not issue more callbacks in that case.
+                if not isinstance(err, (IsabelleInterrupt, asyncio.CancelledError)):
+                    for child in children:
+                        await child.ml_state.reset()
+                raise
+            self.sub_nodes = children
+            self._proof = None
+            if failure is not None:
+                return failure
             if inherited:
                 last = self.sub_nodes[-1] if self.sub_nodes else None
                 if isinstance(last, StdBlock) and last._can_host_inherited_children:
@@ -6668,7 +6731,6 @@ class StdBlock(NonLeaf_Node):
                 # Defensive: no registered factory returns None.
                 continue
             self.sub_nodes.append(node)
-            self._is_trivial = None
             has_later_intro_or_induction = any(
                 gn.cls is Intro or gn.cls is Induction
                 for gn in gns[i + 1:])
@@ -7436,6 +7498,8 @@ class SubgoalMaker(GoalContainer, StdBlock):
         if self._probes_post_insts and self._post_insts is None:
             try:
                 await self._run_the_probe()
+            except IsabelleInterrupt:
+                raise
             except IsabelleError as err:
                 return self._beginning_opr_err_msgs(err)
         s0 = self._state_after_beginning()
@@ -7545,6 +7609,7 @@ class CaseSplit_Like(SubgoalMaker):
         self._single_binding: Minilang_Operation | None = None
         self._inherited_case: tuple[str, _SuppliedProof] | None = None
         self._pending_splice: tuple[_SuppliedProof, int] | None = None
+        self._explicit_rule_name: str | None = None
         self._resolved_rule_str = None
         self._rule_resolved = False
         # quickview dedup: remember what case_vars / case_hyps we last
@@ -7669,6 +7734,7 @@ class CaseSplit_Like(SubgoalMaker):
             rule_src = rule_name
         else:
             raise InternalError(f"Unexpected rule spec: {rule_spec}")
+        self._explicit_rule_name = rule_name
         # 2. analyze rule for schematic vars
         callback_name = ("IsaMini.analyze_induct" if kind == "induction"
                          else "IsaMini.analyze_case_split")
@@ -7682,6 +7748,8 @@ class CaseSplit_Like(SubgoalMaker):
         try:
             dvars, candidates, analysis = await self.ml_state.connection.callback(
                 callback_name, callback_args)
+        except IsabelleInterrupt:
+            raise
         except IsabelleError as err:
             return FailureReason(
                 f"Pre-flight analysis of {kind} rule failed: "
@@ -7870,6 +7938,8 @@ class CaseSplit_Like(SubgoalMaker):
                     await self._execute_opr(self.ml_state, opr, state)
                     if self.sub_nodes:
                         await state.clone(self.sub_nodes[0].ml_state)
+                except IsabelleInterrupt:
+                    raise
                 except IsabelleError as err:
                     return self._beginning_opr_err_msgs(err)
         if single:
@@ -7888,6 +7958,8 @@ class CaseSplit_Like(SubgoalMaker):
                 binding = Minilang_Operation.BIND_CASE(self.premise_name)
                 try:
                     bound = await state.execute(binding, None)
+                except IsabelleInterrupt:
+                    raise
                 except IsabelleError as err:
                     return FailureReason(f"Cannot bind case premises as {self.premise_name}: {' '.join(err.errors)}")
                 try:
@@ -8159,7 +8231,7 @@ def proof_operation(operation: str, toolarg_typed_dict: type[Any]):
     ..., raw=arg)`.  Classes that forbid a successor (e.g. `Obvious`)
     check `remaining is not None` themselves and raise.
     """
-    def decorator(cls: type[Any]):
+    def decorator[T: Node](cls: type[T]) -> type[T]:
         # Checked before either registry is written; a violation fails the import.
         held = OPERATION_REGISTRY.get(operation)
         check_name_and_abstractness("Proof operation", operation, held.cls if held else None, cls)
@@ -8321,23 +8393,46 @@ Statement = LongStatement
 
 class ShortStatement(TypedDict):
     english: str
-    isabelle: xterm
+    conclusion: xterm
+
+def _conditional_proposition(premises: list[PremiseBinding], conclusion: str) -> str:
+    # A premise may itself be an implication. Pure implication associates right.
+    return " ⟹ ".join([f"({p['term']})" for p in premises] + [conclusion])
+
+def _shorten_statement(statement: LongStatement, path: str) -> ShortStatement:
+    # CONSIDER reads these propositions in the context of the OBTAIN or
+    # BRANCH, where newly obtained variables can shadow outer constants.
+    prop = _conditional_proposition(statement.get("premises", []), statement["conclusion"])
+    fixes = statement.get("for_any", [])
+    if fixes:
+        names: set[str] = set()
+        binders = []
+        for i, var in enumerate(fixes):
+            name, typ = var["name"], var.get("type")
+            ident = ascii_of_unicode(name)
+            if not is_identifier(ident) or ident in names:
+                raise ArgumentError({}, f"{path}.for_any[{i}].name: expected a distinct variable name")
+            names.add(ident)
+            binders.append(f"({name} :: {typ})" if typ else name)
+        prop = f"⋀{' '.join(binders)}. {prop}"
+    return {"english": statement["english"], "conclusion": prop}
+
+def normalize_short_statement_key(data: dict, path: str) -> dict:
+    """Translate the legacy spelling without dropping fields before SDK validation."""
+    if "isabelle" not in data:
+        return data
+    if "conclusion" in data and data["conclusion"] != data["isabelle"]:
+        raise ArgumentError({}, f"{path}: conflicting conclusion and isabelle fields")
+    result = data.copy()
+    result["conclusion"] = result.pop("isabelle")
+    return result
 
 @validator(ShortStatement)
 def _validate_short_statement(data: Any, path: str) -> ShortStatement:
-    if isinstance(data, str):
-        data = {"english": "", "isabelle": data}
-    if not isinstance(data, dict):
-        raise ArgumentError({}, f"{path}: expected an object or string, got {type(data).__name__}")
-    if "conclusion" in data and "isabelle" not in data:
-        data["_long_form"] = True
-        data["_for_any"] = data.pop("for_any", [])
-        data["_premises"] = data.pop("premises", [])
-        data["isabelle"] = data.pop("conclusion")
-        data.setdefault("english", "")
-    elif "isabelle" not in data and "conclusion" in data:
-        data["isabelle"] = data.pop("conclusion")
-    return _validate_typed_dict(ShortStatement, data, path)
+    if isinstance(data, dict):
+        data = {"english": "", **normalize_short_statement_key(data, path)}
+    # Retain any supplied quantifiers and premises.
+    return _shorten_statement(_validate_long_statement(data, path), path)
 
 NamedStatement = ShortStatement
 
@@ -8349,14 +8444,14 @@ class ConstraintBinding(TypedDict):
 def _validate_constraint_binding(data: Any, path: str) -> ConstraintBinding:
     if not isinstance(data, dict):
         raise ArgumentError({}, f"{path}: expected an object, got {type(data).__name__}")
-    if "statement" not in data and "isabelle" in data:
-        name = data.pop("name", None)
-        stmt = {"english": data.pop("english", ""), "isabelle": data.pop("isabelle")}
-        if name is None and "name" in stmt:
-            name = stmt.pop("name")
+    if "statement" not in data and ("isabelle" in data or "conclusion" in data):
+        # Keep the full proposition on the legacy flat input path too.
+        data = dict(data)
+        stmt = {"english": ""}
+        for key in ("english", "isabelle", "conclusion", "premises", "for_any"):
+            if key in data:
+                stmt[key] = data.pop(key)
         data["statement"] = stmt
-        if name is not None:
-            data["name"] = name
     return _validate_typed_dict(ConstraintBinding, data, path)
 
 class SuggestedLemma(TypedDict):
@@ -8526,14 +8621,16 @@ def _failure_blob(node: 'Node') -> FailureReason:
     return FailureReason(file.getvalue())
 
 async def _filter_unprovable(
-    facts: list[IsabelleFact], ml_state: 'Minilang_State'
+    facts: list[IsabelleFact], ml_state: 'Minilang_State', *,
+    verified: Sequence[IsabelleFact] = (),
 ) -> tuple[list[IsabelleFact], list[str]]:
-    """Filter out IsabelleFact_ProveInTime that cannot be proven automatically.
+    """Validate new and previously rejected propositions. refresh_facts
+    preserves the identities of verified ProveInTime inputs across edits.
     Returns (kept_facts, warning_strings)."""
     pit_indices: list[int] = []
     pit_statements: list[str] = []
     for i, f in enumerate(facts):
-        if isinstance(f, IsabelleFact_ProveInTime):
+        if isinstance(f, IsabelleFact_ProveInTime) and f not in verified:
             pit_indices.append(i)
             pit_statements.append(f.statement.ascii)
     if not pit_statements:
@@ -8586,6 +8683,42 @@ def _fetched_to_facts(fetched: 'list[IsabelleFact | Interaction_RetrieveForProof
     return out
 
 
+class _FactInputs:
+    """Keep the ordered inputs separate from the facts usable at this step.
+
+    An upstream Have can supply a previously missing name, and an attribute
+    can become valid. Recheck both against the new context. Preserve the
+    original ProveInTime instances and their replay records.
+    """
+    def __init__(self) -> None:
+        self.candidates: list[IsabelleFact] | None = None
+        self.notices: list[Warning] = []
+
+    async def resolve(self, node: Leaf, raw: Sequence[Fact], current: list[IsabelleFact] | None,
+                      *, check_attributes: bool) -> list[IsabelleFact]:
+        state = node.ml_state
+        if current is not None and not state.initialized():
+            return current
+        if self.candidates is None:
+            candidates = _fetched_to_facts(await state.fetch_facts(raw)) if raw else []
+        else:
+            candidates = await state.refresh_facts(self.candidates)
+        if check_attributes:
+            active, warnings = await _filter_obvious_facts(candidates, state)
+        else:
+            active, warnings = _filter_unfound(candidates)
+        active, pit_warnings = await _filter_unprovable(active, state, verified=current or ())
+        # Description-only misses have no name for refresh_facts to look up.
+        self.candidates = [f for f in candidates
+                           if not isinstance(f, IsabelleFact_Unfound) or "name" in f.fact]
+        if self.notices:
+            stale = {id(w) for w in self.notices}
+            node.warnings[:] = [w for w in node.warnings if id(w) not in stale]
+        self.notices = [Warning(Warning.Position.FOOTER, w) for w in warnings + pit_warnings]
+        node.warnings.extend(self.notices)
+        return active
+
+
 #### Obvious
 
 # Depth (count of enclosing Have/Obtain/Suffices blocks) at or beyond which a
@@ -8616,31 +8749,33 @@ class Obvious(Leaf):
     # how agent_server.ML's `breakdown_as_error` begins its sentence
     _BREAKDOWN = "Isabelle stopped in the middle of this"
     # proof_opr transmits errors as text. Only hammer_live's explicit
-    # non-triviality verdict licenses blocking the next Obvious. A lookup
+    # non-triviality verdict counts as a failed search. A lookup
     # can succeed but checking the packed fact's attributes can still fail
     # before search, without anything being marked as dropped.
+    _VERDICT = "The goal is non-trivial and a step-by-step proof is required."
+    _RETRY = "Try Obvious once more with different facts or provide a step-by-step proof."
+    _DROPPED = "Some facts were skipped. Correct them and retry or provide a step-by-step proof."
     _SEARCH_FAILURE = re.compile(
         r"(?:Automatic proof fails\.|Automatic proof timed out \(20 min\)\.|"
         r"Automatic proof fails on the subgoal:\n.+\n)"
-        r" ?The goal is non-trivial and a step-by-step proof is required\.",
+        r" ?" + re.escape(_VERDICT),
         re.DOTALL)
 
     def __init__(self, config: NodeConfig, arg: Obvious_ToolArg):
-        if config.parent is not None and config.parent._is_trivial is False:
-            raise GoalIsNontrivial(config.parent)
-        super().__init__(config, "")
         self._raw_facts: list[FactByName | FactByProposition | FactByDescription] = [
             f for f in arg["facts"] if f is not None]
+        if config.parent is not None:
+            failures = config.parent._obvious_failures
+            # Only bare retries are known before fact resolution.
+            if len(failures) >= 2 or (not self._raw_facts and frozenset() in failures):
+                raise GoalIsNontrivial(config.parent)
+        super().__init__(config, "")
         self.fact_refs: list[IsabelleFact] | None = None
         # Last successful method and replay limits, shared by live refresh
         # and final assembly via Leaf.assemble().
         self._found_proof: SH_PRF_Msg | None = None
         self._implicit_exhaustiveness = False
-        # Latch: set once any requested fact fails to reach the hammer, never
-        # cleared. "This goal is not trivial" is only a fair conclusion when
-        # everything the model asked for actually got there, and the refresh
-        # path that would notice a drop runs on an already-pruned list, so the
-        # observation has to be kept from the one refresh that can see it.
+        self._inputs = _FactInputs()
         self._facts_dropped: bool = False
 
     def _subtree_stats_live(self) -> 'tuple[int, int]':
@@ -8708,37 +8843,59 @@ class Obvious(Leaf):
         print_indent(indent, file)
         file.write_delegation_hint(
             f"This goal is deep. Consider calling `subagent` with step {sess._display_id(target.id)}\n", "\n")
-    async def _refresh_me_alone(self, auto_intro: bool) -> None:
-        if self.fact_refs is None:
-            if self._raw_facts:
-                fetched = _fetched_to_facts(await self.ml_state.fetch_facts(self._raw_facts))
-                facts, unfound_warnings = await _filter_obvious_facts(fetched, self.ml_state)
+    @staticmethod
+    def _search_key(facts: list[IsabelleFact]) -> _ObviousFacts:
+        # Full names include instantiated attributes. Ignore order, empty
+        # collections, generated proposition names and cached proof methods.
+        keys: set[tuple[str, str]] = set()
+        for fact in facts:
+            if isinstance(fact, IsabelleFact_ProveInTime):
+                keys.add(("proposition", fact.statement.ascii))
             else:
-                facts = []
-                unfound_warnings = []
-            self.fact_refs, pit_warnings = await _filter_unprovable(facts, self.ml_state)
-            self._facts_dropped |= bool(unfound_warnings) or bool(pit_warnings)
-            for w in unfound_warnings + pit_warnings:
-                self.warnings.append(Warning(Warning.Position.FOOTER, w))
-        elif self.ml_state.initialized():
-            refreshed = await self.ml_state.refresh_facts(self.fact_refs)
-            self.fact_refs, unfound_warnings = await _filter_obvious_facts(refreshed, self.ml_state)
-            self._facts_dropped |= bool(unfound_warnings)
-            for w in unfound_warnings:
-                self.warnings.append(Warning(Warning.Position.FOOTER, w))
+                source = fact.pack()[0]
+                if (isinstance(fact, IsabelleFact_Presented) and not fact.expression
+                        and source == fact.full_name):
+                    continue
+                keys.add(("name", source))
+        return frozenset(keys)
+
+    def _search_diagnostic(self, reason: FailureReason, exhausted: bool) -> FailureReason:
+        if exhausted:
+            return reason
+        hint = self._DROPPED if self._facts_dropped else self._RETRY
+        return FailureReason(reason.reason.removesuffix(self._VERDICT) + hint)
+
+    async def _refresh_me_alone(self, auto_intro: bool) -> None:
+        self.fact_refs = await self._inputs.resolve(self, self._raw_facts, self.fact_refs, check_attributes=True)
+        self._facts_dropped = len(self.fact_refs) < len(self._raw_facts)
+        parent = self.parent
+        key = self._search_key(self.fact_refs)
+        if parent is not None:
+            previous = parent._obvious_failures.get(key)
+            if previous is not None or len(parent._obvious_failures) >= 2:
+                # Re-check at execution as well as construction. Refreshing
+                # a retained failed leaf must not spend another attempt.
+                await Node._refresh_me_alone(self, auto_intro)
+                reason = self._search_diagnostic(
+                    previous or FailureReason(self._VERDICT), len(parent._obvious_failures) >= 2)
+                self.status = EvaluationStatus.Failure(0, reason)
+                return
         await super()._refresh_me_alone(auto_intro)
-        if self.parent is not None:
+        if parent is not None:
             if self.status.status == EvaluationStatus.Status.SUCCESS:
-                self.parent._is_trivial = True
+                parent._obvious_failures = {}
                 self._found_proof = next(
                     (m for m in self.resulting_state().messages if isinstance(m, SH_PRF_Msg)),
                     None)
                 _backfill_recorded_fact_proofs(self.fact_refs, self.resulting_state())
             elif (self.status.status == EvaluationStatus.Status.FAILURE
-                  and not self._facts_dropped
                   and self.status.reason is not None
                   and self._SEARCH_FAILURE.fullmatch(self.status.reason.reason)):
-                self.parent._is_trivial = False
+                reason = self.status.reason
+                if not self._facts_dropped:
+                    parent._obvious_failures = {**parent._obvious_failures, key: reason}
+                self.status = self.status._replace(reason=self._search_diagnostic(
+                    reason, len(parent._obvious_failures) >= 2))
     def the_operation(self) -> Minilang_Operation:
         # Isabelle checks the method against the current goal. Only LIVE
         # can fall back to a fresh search if that check fails.
@@ -8784,6 +8941,7 @@ class Chaining(Leaf):
         self._raw_facts: list[FactByName | FactByProposition] = [
             f for f in arg["facts"] if f is not None]
         self.fact_refs: list[IsabelleFact] | None = None
+        self._inputs = _FactInputs()
         self.result_facts: list[tuple[varname, term]] | None = None
         """(fact_name, pretty_expression) pairs for facts derived by CHAINING,
         populated from Specialize_Result_Msg after successful execution."""
@@ -8819,20 +8977,7 @@ class Chaining(Leaf):
         return indent
 
     async def _refresh_me_alone(self, auto_intro: bool) -> None:
-        if self.fact_refs is None:
-            if self._raw_facts:
-                fetched = _fetched_to_facts(await self.ml_state.fetch_facts(self._raw_facts))
-                facts, unfound_warnings = _filter_unfound(fetched)
-                self.fact_refs, pit_warnings = await _filter_unprovable(facts, self.ml_state)
-                for w in unfound_warnings + pit_warnings:
-                    self.warnings.append(Warning(Warning.Position.FOOTER, w))
-            else:
-                self.fact_refs = []  # the_operation will report "requires at least one fact"
-        elif self.ml_state.initialized():
-            refreshed = await self.ml_state.refresh_facts(self.fact_refs)
-            self.fact_refs, unfound_warnings = _filter_unfound(refreshed)
-            for w in unfound_warnings:
-                self.warnings.append(Warning(Warning.Position.FOOTER, w))
+        self.fact_refs = await self._inputs.resolve(self, self._raw_facts, self.fact_refs, check_attributes=False)
         await super()._refresh_me_alone(auto_intro)
         if self.status.status == EvaluationStatus.Status.SUCCESS:
             messages = self.resulting_state().messages
@@ -10298,14 +10443,7 @@ class Have(StdBlock):
         (``⋀fixes. assumes ⟹ shows``, via ``gen_HAVE``); this is its matching
         display form, so a successor (and a constraint-amended worker) sees the
         TRUE, now-conditional, statement rather than the bare conclusion."""
-        concl = self.statement['conclusion']
-        if not self._input_premises:
-            return concl
-        # Parenthesise each premise (a premise may itself be an implication, which
-        # would otherwise mis-associate); the conclusion stays bare in the final,
-        # lowest-precedence position. ⟹ is right-associative, matching Pure.
-        parts = [f"({p['term']})" for p in self._input_premises]
-        return " ⟹ ".join(parts) + " ⟹ " + concl
+        return _conditional_proposition(self._input_premises, self.statement['conclusion'])
     def _fixed_facts_after_me(self, ret: Hyps) -> Hyps:
         ret[IsaTerm.from_agent(self.name)] = IsaTerm.from_agent(
             self.conditional_fact_statement())
@@ -10324,6 +10462,8 @@ class Have(StdBlock):
         ``aclose``)."""
         if not constraints:
             return None
+        undo = (self.parent._invalidate_searches_from(self) if self.parent is not None
+                else self._invalidate_searches_from(self.sub_nodes[0] if self.sub_nodes else None))
         saved_input = self._input_premises
         saved_stmt_premises = self.statement.get("premises")
         new_premises = list(self._input_premises) + list(constraints)
@@ -10338,6 +10478,7 @@ class Have(StdBlock):
                 self.statement.pop("premises", None)
             else:
                 self.statement["premises"] = saved_stmt_premises
+            undo()
             await self._refresh_me_alone(auto_intro=True)
             await self._refresh_all_after_me()
             names = ", ".join(f"`{c['name']}`" for c in constraints)
@@ -10465,6 +10606,8 @@ class SetupRewriting(StdBlock):
         ``Have.add_constraints`` (conditions ⇒ premises for a rewriting rule)."""
         if not constraints:
             return None
+        undo = (self.parent._invalidate_searches_from(self) if self.parent is not None
+                else self._invalidate_searches_from(self.sub_nodes[0] if self.sub_nodes else None))
         saved = self._input_conditions
         self._input_conditions = list(self._input_conditions) + list(constraints)
         await self._refresh_me_alone(auto_intro=True)
@@ -10472,6 +10615,7 @@ class SetupRewriting(StdBlock):
             r = self.status.reason
             reason = r.reason if r is not None else ""
             self._input_conditions = saved
+            undo()
             await self._refresh_me_alone(auto_intro=True)
             await self._refresh_all_after_me()
             names = ", ".join(f"`{c['name']}`" for c in constraints)
@@ -10609,13 +10753,7 @@ class Obtain(StdBlock):
         # `_prev_bindings`).
         self._prev_quickview_introduced: Context | None = None
     async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
-        for c in self.constraints:
-            stmt = c["statement"]
-            if stmt.get("_long_form"):
-                fixes = [(v["name"], v.get("type") or "") for v in stmt.pop("_for_any", [])]  # type: ignore[misc]
-                premises = [p["term"] for p in stmt.pop("_premises", [])]  # type: ignore[misc]
-                stmt["isabelle"] = await self.ml_state.concat_statement(fixes, premises, stmt["isabelle"])
-                del stmt["_long_form"]  # type: ignore[misc]
+        self._introduced = Context({}, {}, {})
         fail = await super()._refresh_the_beginning_opr()
         if fail is not None:
             return fail
@@ -10694,7 +10832,7 @@ class Obtain(StdBlock):
                 print_indent(indent+1, file)
                 file.write(f"english: {constraint['statement']['english']}\n")
                 print_indent(indent+1, file)
-                file.write(f"conclusion: {constraint['statement']['isabelle']}\n")
+                file.write(f"conclusion: {constraint['statement']['conclusion']}\n")
             case _:
                 print_indent(indent, file)
                 file.write(f"constraints:\n")
@@ -10704,13 +10842,24 @@ class Obtain(StdBlock):
                     print_indent(indent+1, file)
                     file.write(f"  english: {constraint['statement']['english']}\n")
                     print_indent(indent+1, file)
-                    file.write(f"  conclusion: {constraint['statement']['isabelle']}\n")
+                    file.write(f"  conclusion: {constraint['statement']['conclusion']}\n")
         self._print_evaluation_status(indent, file)
         if show_warnings: self._print_warnings(indent, file, [Warning.Position.HEADER])
     def beginning_opr(self) -> 'Minilang_Operation | FailureReason | None':
         if not self.variables:
             return FailureReason("Must specify at least one variable to obtain.")
-        return Minilang_Operation.OBTAIN(self.variables, [(c["name"], c["statement"]["isabelle"]) for c in self.constraints])
+        # Keep the erroneous step addressable by amend. A misplaced Have
+        # must not strengthen the existential or silently lose its proof.
+        errors = []
+        for i, constraint in enumerate(self.constraints):
+            if "operation" in constraint or "op" in constraint:
+                errors.append(f"Obtain.constraints[{i}] is a proof step. "
+                              "Place subsequent steps after Obtain, outside constraints.")
+            elif constraint.get("proof") not in (None, "GivenLater"):
+                errors.append(f"Move Obtain.constraints[{i}].proof to Obtain.proof.")
+        if errors:
+            return FailureReason(" ".join(errors))
+        return Minilang_Operation.OBTAIN(self.variables, [(c["name"], c["statement"]["conclusion"]) for c in self.constraints])
     def _beginning_opr_err_msgs(self, err : IsabelleError) -> FailureReason:
         return FailureReason(f"Fail to claim the existential subgoal because: {"\n".join(err.errors)}")
     def _child_refresh_failure_err_msgs(self, child : Node) -> FailureReason:
@@ -10928,6 +11077,8 @@ class SplitConjs(SubgoalMaker):
             return None
         try:
             derived = await state.schematic_vars_of_derived_subgoals(opr)
+        except IsabelleInterrupt:
+            raise
         except IsabelleError:
             # The op itself fails on this goal — let the real execution
             # surface its own error message.
@@ -11370,7 +11521,8 @@ class InferenceRule(Tactic_Like):
             })
             config = NodeConfig(self.local_step, await self.ml_state.clone(None), parent)
             new = rw.factory(config)
-            new._was_autoconverted = True  # type: ignore[attr-defined]  — Rewrite; narrowing erased by @proof_operation
+            assert isinstance(new, Rewrite)
+            new._was_autoconverted = True
             parent.sub_nodes[idx] = new
             await new._refresh_me_alone(auto_intro=True)
         except (AoA_Error, IsabelleError):
@@ -11419,7 +11571,7 @@ class Tactic(Tactic_Like):
                 "type": "array"},
             "proofs": {"$ref": "#/$defs/GivenLater"},
         },
-        "required": ["operation", "thought", "tactic"],
+        "required": ["operation", "tactic"],
         "type": "object",
     }
 
@@ -11615,7 +11767,7 @@ class Branch(SubgoalMaker):
         return leaf
 
     def _disjuncts(self) -> tuple[str, ...]:
-        return tuple(case["statement"]["isabelle"] for case in self.cases)
+        return tuple(case["statement"]["conclusion"] for case in self.cases)
 
     async def _amend_from(self, old: 'Node') -> None:
         if isinstance(old, Branch) and not self._explicit_exhaustiveness:
@@ -11637,7 +11789,7 @@ class Branch(SubgoalMaker):
             # refresh. The agent may have useful facts for its own Obvious.
             goal._remove_child(leaf)
             await leaf.ml_state.reset()
-            goal._is_trivial = None
+            goal._obvious_failures = {}
 
     @classmethod
     def gen_single(cls, arg: Branch_ToolArg,
@@ -11678,19 +11830,16 @@ class Branch(SubgoalMaker):
     def beginning_opr(self) -> 'Minilang_Operation | FailureReason':
         if not self.cases:
             return FailureReason("Must specify at least one branching case.")
-        return Minilang_Operation.BRANCH([(case["name"], case["statement"]["isabelle"]) for case in self.cases])
+        for i, case in enumerate(self.cases):
+            if "operation" in case or "op" in case:
+                return FailureReason(f"Branch.cases[{i}] is a proof step. "
+                                     "Supply a case statement and put its steps in the case's proof.")
+        return Minilang_Operation.BRANCH([(case["name"], case["statement"]["conclusion"]) for case in self.cases])
     def _beginning_opr_err_msgs(self, err : IsabelleError) -> FailureReason:
         return FailureReason(f"Fail to anlysis the proof goal by cases because: {"\n".join(err.errors)}")
     def _child_refresh_failure_err_msgs(self, child : Node) -> FailureReason:
         return FailureReason(f"Subgoal {child.id} fails to be proven.")
     async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
-        for case in self.cases:
-            stmt = case["statement"]
-            if stmt.get("_long_form"):
-                fixes = [(v["name"], v.get("type") or "") for v in stmt.pop("_for_any", [])]  # type: ignore[misc]
-                premises = [p["term"] for p in stmt.pop("_premises", [])]  # type: ignore[misc]
-                stmt["isabelle"] = await self.ml_state.concat_statement(fixes, premises, stmt["isabelle"])
-                del stmt["_long_form"]  # type: ignore[misc]
         # Compare the actual propositions after long-form conversion. The
         # local assumption names do not occur in the exhaustiveness goal.
         if self._supplied_proofs and self._previous_disjunction == self._disjuncts():
@@ -11749,6 +11898,8 @@ class CaseSplit(CaseSplit_Like):
             return None
         try:
             derived = await state.schematic_vars_of_derived_subgoals(opr)
+        except IsabelleInterrupt:
+            raise
         except IsabelleError:
             # The op itself fails on this goal — let the real execution
             # surface its own error message.
@@ -11789,13 +11940,11 @@ class CaseSplit(CaseSplit_Like):
         return FailureReason(f"Case analysis failed because: {"\n".join(err.errors)}")
     def _child_refresh_failure_err_msgs(self, child : Node) -> FailureReason:
         return FailureReason(f"Subgoal {child.id} fails to be proven.")
-    async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
-        if not self._rule_resolved:
-            fail = await self._resolve_rule(
-                self.rule_spec, self.target_isabelle_term, [], "case-split")
-            if fail is not None:
-                return fail
-        return await super()._refresh_the_beginning_opr()
+    async def _prepare_beginning_opr(self) -> FailureReason | None:
+        if self._rule_resolved:
+            return None
+        return await self._resolve_rule(
+            self.rule_spec, self.target_isabelle_term, [], "case-split")
 
 ### Induction
 
@@ -11853,10 +12002,7 @@ class Induction(CaseSplit_Like):
         self._discarded_vars: dict[str, str] = {}
     def quickview_title(self) -> str:
         return f"Induction {self.target_isabelle_term}"
-    async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
-        is_init = self._first_time
-        old_variables = list(self.variables)
-        old_gen_fact_names = [r.full_name for r in self.fact_refs_to_generalize]
+    async def _prepare_beginning_opr(self) -> FailureReason | None:
         try:
             _, frees, _ = await self.ml_state.check_term(self.target_isabelle_term)
         except InternalError_UnparsedTerm as e:
@@ -11878,6 +12024,12 @@ class Induction(CaseSplit_Like):
             if fail is not None:
                 return fail
         await self._resolve_facts_to_generalize()
+        return None
+
+    async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
+        is_init = self._first_time
+        old_variables = list(self.variables)
+        old_gen_fact_names = [r.full_name for r in self.fact_refs_to_generalize]
         fail = await super()._refresh_the_beginning_opr()
         if fail is None:
             self._discarded_vars = {
@@ -13126,10 +13278,10 @@ class Session:
         # `_worker_premise_cache` freshness. Seeded/re-seeded from `_ctxt_before_me().hyps`
         # (see _seed_reported_scope_facts / consume_new_scope_facts_notice).
         self.reported_scope_facts: 'dict[str, str]' = {}
-        # Memoized `initial_prompt()`: computing it resolves worker-suggested lemmas
-        # via RPC, so repeat callers (compaction / restart) reuse it; cleared when a
-        # worker is retargeted (`WorkerHandle.retarget`).
+        # Share one scoped snapshot and one lemma lookup between logging
+        # and sending the opening. Rebuild both for a new worker chat.
         self._initial_prompt_cache: 'str | None' = None
+        self._initial_proof_state = ""
         # The pending refusal of a write_memory as a possible duplicate
         # (experience_store.Pending_Refusal), until the next store: a write under
         # the refused name confirms the experience is new, one under a name it
@@ -13565,11 +13717,8 @@ class Session:
     async def initial_prompt(self) -> str:
         """The initial user message to start the proof session, memoized.
 
-        Cached because resolving worker-suggested lemma statements costs an RPC,
-        and the content does not change while the session keeps its target (header
-        / suggestions / lemmas / boilerplate; proof state is delivered via
-        proof.yaml, not here). Repeat callers (context compaction, restart) reuse
-        it; retargeting a worker clears it (``WorkerHandle.retarget``)."""
+        Sessions get a fresh snapshot when the conversation is rebuilt or the
+        target changes. Within one chat the opening remains stable."""
         if self._initial_prompt_cache is None:
             self._initial_prompt_cache = await self._compute_initial_prompt()
         return self._initial_prompt_cache
@@ -13581,14 +13730,11 @@ class Session:
         interaction's prompt."""
         role = self.role
         assert not isinstance(role, Role_Interaction)
-        # Render the proof scope for its side effect: ``update_line=True``
-        # populates each node's ``.line`` (shown by drivers that enable
-        # ``quickview_line_numbers``). The rendered text itself is unused — the
-        # proof state is delivered to the agent via ``proof.yaml``. Because
-        # ``initial_prompt`` memoizes, this runs once per session; on later
-        # compaction/restart paths the drivers' ``refresh_YAML(update_line=True)``
-        # keeps ``.line`` current before the cached prompt is reused.
-        self.print_proof_scope(0, MyIO(StringIO()), update_line=True, show_warnings=True)
+        # Populate .line for every task. Keep the scoped rendering
+        # for StdTask, including local premises and scope-relative step IDs.
+        buf = StringIO()
+        self.print_proof_scope(0, MyIO(buf), update_line=True, show_warnings=True)
+        self._initial_proof_state = buf.getvalue()
         sp = await self.system_prompt()
         text = await self.task.initial_prompt(role, self, sp is not None)
         return text if sp is not None else text + self._tactic_prompt_block()
@@ -13605,7 +13751,7 @@ class Session:
         return (
             steps_desc
             + f"You must call the `{self.tool_name(TOOL_EDIT)}` tool to complete the steps. "
-            + "Continue building the proof until `proof.yaml` contains no remaining errors."
+            + "Continue building the proof until no errors remain."
         )
 
     def tool_name(self, t: tool) -> str:
@@ -14192,6 +14338,7 @@ class Session:
         """Reset UI-hint and deduplication state so the agent re-discovers
         entities and re-emits one-shot notices.  Called on compaction and
         context restart."""
+        self._initial_prompt_cache = None
         self.seen_entities.clear()
         self.seen_commands.clear()
         self.seen_manual_note = False
@@ -14205,7 +14352,7 @@ class Session:
         self.shown_HAVE_fact_names.clear()
         # Unlike the dedup fields above, reported_scope_facts has NO render surface that
         # naturally re-populates it (only the resume notice emits it). After a reset the
-        # worker re-reads the current proof.yaml (full premises), so `.clear()` would dump
+        # worker sees the current proof with full premises, so `.clear()` would dump
         # the whole premise set as "new" on the next park. Re-seed to the current
         # before-target names instead (no-op for non-workers).
         self._seed_reported_scope_facts()
@@ -14770,8 +14917,8 @@ class Session:
         return buf.getvalue()
 
     async def _render_useful_lemmas(self) -> str:
-        """Resolve this worker's ``useful_lemmas`` (theorem names the planner
-        suggested at ``subagent`` dispatch) to their statements and render a
+        """Resolve dispatcher suggestions followed by the worker's MePo picks
+        from this proof. Render the combined list in a single
         "Useful lemmas:" block for ``initial_prompt``.
 
         Resolves the names with the lightweight ``retrieve_entities_by_name``
@@ -14784,7 +14931,7 @@ class Session:
         theorems, are dropped entirely. Returns "" when nothing is left to show,
         when there are no lemmas, or when this is not a worker."""
         role = self.role
-        if not isinstance(role, Role_Worker) or not role.useful_lemmas:
+        if not isinstance(role, Role_Worker):
             return ""
         from .retrieval import _render_fetched_entities, MANUAL_LEMMA_NOTE
         target = role.target
@@ -14797,7 +14944,11 @@ class Session:
         ml_state = (target._state_after_beginning()
                     if isinstance(target, StdBlock)
                     else target.ml_state)
-        names = list(role.useful_lemmas)
+        from .worker_lemmas import recommend
+        selected = await recommend(self, ml_state, role, config.WORKER_MEPO_LIMIT)
+        names = list(dict.fromkeys([*role.useful_lemmas, *selected]))
+        if not names:
+            return ""
         entities = await ml_state.retrieve_entities_by_name(names)
         # Under the heading "Useful lemmas:", a name with nothing behind it reads
         # as "this lemma exists, go use it" — so drop both the ones that did not

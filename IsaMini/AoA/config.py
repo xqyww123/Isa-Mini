@@ -11,6 +11,13 @@ tool advertisement), so the two copies cannot drift.
 
 import os
 
+RECALL_DESCRIPTION = "Recall the proof state. Use only when you have lost track."
+
+# Additional recommendations per worker. Zero leaves explicit suggestions intact.
+WORKER_MEPO_LIMIT = int(os.environ.get("AOA_WORKER_MEPO_LIMIT", "5"))
+if WORKER_MEPO_LIMIT < 0:
+    raise ValueError("AOA_WORKER_MEPO_LIMIT must be nonnegative")
+
 # Opt in to the legacy 700 ms pause after a failed single edit or delete.
 # This affects subsequent tool calls, independently of proof-tree dependencies.
 ENABLE_MUTATE_COOLDOWN = os.environ.get("AOA_ENABLE_MUTATE_COOLDOWN") == "1"

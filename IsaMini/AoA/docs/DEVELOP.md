@@ -313,8 +313,8 @@ Helpers in `model.py`: `print_vars` (banner `variables`), `print_hyps` (banner *
 `print_goal`, `print_pending_goal` (banner **`pending proof goal:`**). The worker scope
 (`print_proof_scope`) folds declared facts into that same **`premises:`** banner.
 
-Agents read/write `proof.yaml`: drivers write it on init and `Session.refresh_YAML` rewrites it
-through `print_proof_scope`; the `recall` tool reads it back.
+The opening message includes the current proof in the agent’s scope. Agents use `recall`
+to read it again. Drivers write the internal `proof.yaml` via `print_proof_scope`.
 
 ---
 
@@ -434,9 +434,9 @@ async def _test_Have1(root: Root, file: MyIO):
   - `Have`: `{thought, statement: {english, conclusion, for_any?: [{name, type}], premises?:
     [{name, term}]}, name}`
   - `Obvious` (= Sledgehammer leaf): `{facts: [{name}]}`
-  - `Branch`: `{thought, cases: [{statement: {english, isabelle, name}}]}`
+  - `Branch`: `{thought, cases: [{name, statement: {english, conclusion}}]}`
   - `InferenceRule`: `{thought, rule: None | {name}}`
-  - `Obtain`: `{thought, variables: [{name, type}], constraints: [{name, isabelle, english}]}`
+  - `Obtain`: `{thought, variables: [{name, type}], constraints: [{name, statement: {english, conclusion}}]}`
 - **Emit output** for the golden with `root.print(0, file)`, `root.quickview(0, file)`,
   `print_header(msg, file)`, or plain `file.write(...)`. For **worker scoped views**:
   `session = root.session; session.role = model.Role_Worker(target=have_node)` then

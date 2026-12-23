@@ -38,7 +38,7 @@
             "additionalProperties": false,
             "properties": {
               "name": { "type": "string", "description": "binding name for the premise" },
-              "term": { "type": "string", "description": "Isabelle/HOL term with all literal numbers annotated with types" }
+              "term": { "type": "string", "description": "Isabelle/HOL term with literal numbers type-annotated" }
             },
             "required": ["name", "term"]
           },
@@ -46,7 +46,7 @@
         },
         "conclusion": {
           "type": "string",
-          "description": "Isabelle/HOL term with all literal numbers annotated with types"
+          "description": "Isabelle/HOL term with literal numbers type-annotated"
         }
       },
       "required": [
@@ -62,12 +62,12 @@
           "type": "string",
           "description": "the statement in English"
         },
-        "isabelle": {
+        "conclusion": {
           "type": "string",
-          "description": "the corresponding Isabelle statement with all literal numbers annotated with their types"
+          "description": "an Isabelle/HOL term with literal numbers type-annotated"
         }
       },
-      "required": ["english", "isabelle"],
+      "required": ["english", "conclusion"],
       "type": "object",
       "additionalProperties": false
     },
@@ -105,7 +105,7 @@
       "additionalProperties": false,
       "properties": {
         "proposition": {
-          "description": "an Isabelle proposition with all literal numbers annotated with their types, to be proven in time",
+          "description": "an Isabelle proposition with literal numbers type-annotated, to be proven in time",
           "type": "string"
         }
       },
@@ -125,7 +125,7 @@
     },
     "Obvious": {
       // true (unlike every other op): Obvious deliberately has no `thought`,
-      // but models habitually send one anyway (every other op takes it) and the
+      // but models habitually send one anyway (most other ops take it) and the
       // MCP library's schema validation would reject the whole call before AoA
       // sees it. Tolerate and silently ignore extras; Obvious has no optional
       // fields, so this hides no misspelling.
@@ -164,16 +164,15 @@
         "thought": { "$ref": "#/$defs/Thought" },
         "statement": { "$ref": "#/$defs/LongStatement" },
         "name": { "type": "string", "description": "binding name for the resulting fact" },
-        "proof": { "$ref": "#/$defs/Proof" },
         "auto_apply": {
           "type": "boolean",
           "default": false,
           "description": "register the proven fact to the system simplifier and reasoners, to benefit subsequent proofs"
-        }
+        },
+        "proof": { "$ref": "#/$defs/Proof" }
       },
       "required": [
         "operation",
-        "thought",
         "statement",
         "name"
       ],
@@ -205,7 +204,7 @@
             "additionalProperties": false,
             "properties": {
               "name": { "type": "string", "description": "binding name for the condition (usable in proof block)" },
-              "term": { "type": "string", "description": "Isabelle/HOL term with all literal numbers annotated with types" }
+              "term": { "type": "string", "description": "Isabelle/HOL term with literal numbers type-annotated" }
             },
             "required": ["name", "term"]
           },
@@ -213,7 +212,7 @@
         },
         "proof": { "$ref": "#/$defs/Proof" }
       },
-      "required": ["operation", "thought", "redex", "residue", "conditions"],
+      "required": ["operation", "redex", "residue", "conditions"],
       "type": "object"
     },
     "Obtain": {
@@ -246,7 +245,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "variables",
         "constraints"
       ],
@@ -285,7 +283,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "cases"
       ],
       "type": "object"
@@ -337,7 +334,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "target_isabelle_term"
       ],
       "type": "object"
@@ -381,7 +377,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "target_isabelle_term",
         "variables"
       ],
@@ -448,7 +443,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "rule"
       ],
       "type": "object"
@@ -488,7 +482,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "using",
         "use system simplifiers",
         "rewrite goal",
@@ -517,7 +510,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "statement"
       ],
       "type": "object"
@@ -532,7 +524,7 @@
         },
         "thought": { "$ref": "#/$defs/Thought" },
         "targets": {
-          "description": "the target Isabelle terms to unfold, with all literal numbers annotated with their types",
+          "description": "the target Isabelle terms to unfold, with literal numbers type-annotated",
           "items": {
             "type": "string"
           },
@@ -541,7 +533,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "targets"
       ],
       "type": "object"
@@ -564,7 +555,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "witnesses"
       ],
       "type": "object"
@@ -590,8 +580,7 @@
         }
       },
       "required": [
-        "operation",
-        "thought"
+        "operation"
       ],
       "type": "object"
     },
@@ -610,8 +599,7 @@
         }
       },
       "required": [
-        "operation",
-        "thought"
+        "operation"
       ],
       "type": "object"
     },
@@ -627,7 +615,7 @@
         "name": { "type": "string" },
         "value": {
           "type": "string",
-          "description": "an Isabelle term to substitute, with all literal numbers annotated with their types"
+          "description": "an Isabelle term to substitute, with literal numbers type-annotated"
         }
       },
       "required": ["name", "value"]
@@ -652,7 +640,7 @@
           "description": "A map from the locale's parameter names to the Isabelle terms you instantiate them with (by the parameters' full names). Leave empty if you are unsure — you will be asked for any that are missing."
         }
       },
-      "required": ["operation", "thought", "qualifier", "locale"]
+      "required": ["operation", "qualifier", "locale"]
     },
     "Derive": {
       "additionalProperties": false,
@@ -695,7 +683,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "rule",
         "result_name"
       ],
@@ -727,7 +714,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "name",
         "facts"
       ],
@@ -744,7 +730,7 @@
         "thought": { "$ref": "#/$defs/Thought" },
         "term": {
           "type": "string",
-          "description": "an Isabelle term containing no free variables, with all literal numbers annotated with their types"
+          "description": "an Isabelle term containing no free variables, with literal numbers type-annotated"
         },
         "name": {
           "type": "string",
@@ -753,7 +739,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "term",
         "name"
       ],
@@ -776,7 +761,7 @@
         "equations": {
           "items": {
             "type": "string",
-            "description": "an Isabelle term with all literal numbers annotated with their types"
+            "description": "an Isabelle term with literal numbers type-annotated"
           },
           "type": "array"
         },
@@ -790,7 +775,6 @@
       },
       "required": [
         "operation",
-        "thought",
         "name",
         "equations"
       ],

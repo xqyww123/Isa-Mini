@@ -11,9 +11,9 @@ from IsaMini.AoA.test_session_quit import make_session
 
 def branch(**kwargs):
     return dict(operation="Branch", thought="Compare x with zero.", cases=[
-        dict(name="pos", statement=dict(english="positive", isabelle="x > 0"), proof=[obvious("pos")]),
-        dict(name="neg", statement=dict(english="negative", isabelle="x < 0")),
-        dict(name="zero", statement=dict(english="zero", isabelle="x = 0"), proof=[obvious("zero")]),
+        dict(name="pos", statement=dict(english="positive", conclusion="x > 0"), proof=[obvious("pos")]),
+        dict(name="neg", statement=dict(english="negative", conclusion="x < 0")),
+        dict(name="zero", statement=dict(english="zero", conclusion="x = 0"), proof=[obvious("zero")]),
     ], **kwargs)
 
 
@@ -36,6 +36,8 @@ def build(arg):
 
 def test_schema(session):
     raw = mcp._edit_schema_for(session.runtime)
+    short = raw["$defs"]["ShortStatement"]
+    assert set(short["properties"]) == set(short["required"]) == {"english", "conclusion"}
     properties = raw["$defs"]["Branch"]["properties"]
     assert list(properties)[-2:] == ["cases", "exhaustiveness_proof"]
     description = "Prove that the cases cover all possibilities. Default: Obvious."
@@ -93,7 +95,7 @@ async def test_failed_default_leaves_open_slot_without_retry(session, monkeypatc
     leaf = goal._pending_proof[0].factory(model.NodeConfig("1", Mock(reset=AsyncMock()), goal))
     goal._pending_proof = None
     goal.sub_nodes = [leaf]
-    goal._is_trivial = False
+    goal._obvious_failures = {frozenset(): model.FailureReason("search failed")}
     monkeypatch.setattr(model.SubgoalMaker, "_refresh_me_alone", AsyncMock())
     node.status = model.EvaluationStatus.Success(0)
     # First success, then a failure when refreshing the cached leaf.
@@ -104,11 +106,11 @@ async def test_failed_default_leaves_open_slot_without_retry(session, monkeypatc
     await node._refresh_me_alone(False)
     assert goal.sub_nodes == ([] if automatic else [leaf])
     if automatic:
-        assert goal._is_trivial is None
+        assert not goal._obvious_failures
         assert not node._supplied_proofs.get("0")
         leaf.ml_state.reset.assert_awaited_once()
         # A later manual edit, even a failed one, must not be dropped.
-        goal._is_trivial = None
+        goal._obvious_failures = {}
         replacement = model.Obvious(model.NodeConfig("1", Mock(), goal), {"facts": []})
         replacement.status = leaf.status
         goal.sub_nodes = [replacement]

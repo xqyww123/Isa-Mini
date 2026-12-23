@@ -281,7 +281,7 @@ is not used for experiences.
       "minItems": 1,
       "items": {
         "type": "string",
-        "description": "An Isabelle term pattern. Use ?x for a named wildcard and _ for an anonymous one. Any literal number MUST be annotated with its type, e.g. (0::real), (2::nat). Example: `DERIV ?f ?x :> ?D`."
+        "description": "An Isabelle term pattern with literal numbers type-annotated, e.g. (0::real), (2::nat). Use ?x for a named wildcard and _ for an anonymous one. Example: `DERIV ?f ?x :> ?D`."
       },
       "description": "Non-empty list of Isabelle term patterns characterizing the proof goals this experience applies to. Be comprehensive — include enough patterns to cover the goal shapes it handles, not just one."
     },

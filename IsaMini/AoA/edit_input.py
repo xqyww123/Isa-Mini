@@ -214,6 +214,10 @@ def normalize_edit(session: Session, args: dict, *, flat: bool = False,
             raise ArgumentError_UnknownProofOperation({"operation": name}, operations)
         schema = _DEFS.get(name) or meta.cls.construct_schema
         props = schema["properties"]
+        # Strict providers encode an omitted optional thought as JSON null.
+        if ("thought" in props and "thought" not in schema.get("required", [])
+                and item.get("thought") is None):
+            item.pop("thought", None)
         # Ordinary TypedDict validation ignores extras. Never discard a
         # competing body when recovering the operation discriminator.
         if "op" in item and "op" not in props:
@@ -232,7 +236,7 @@ def normalize_edit(session: Session, args: dict, *, flat: bool = False,
             item = item.copy()
             unnamed.append((item, here))
             item["name"] = ""  # allocated after collecting all explicit names
-        for key in ("proof", "proofs", "cases", "exhaustiveness_proof"):
+        for key in ("proof", "proofs", "cases", "exhaustiveness_proof", "constraints"):
             if key not in item or key not in props:
                 continue
             field = props[key]
@@ -383,6 +387,11 @@ def normalize_edit(session: Session, args: dict, *, flat: bool = False,
     def visit(value, schema, path, route, case=None):
         if schema.get("$ref") == "#/$defs/Proof":
             return proof(value, path, route, case)
+        if (schema.get("$ref") == "#/$defs/ShortStatement"
+                and isinstance(value, dict) and "isabelle" in value):
+            normalized = model.normalize_short_statement_key(value, path)
+            changes.append((path, "isabelle", "conclusion"))
+            return normalized
         if isinstance(value, list) and "items" in schema:
             out = []
             for i, v in enumerate(value):

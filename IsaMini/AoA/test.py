@@ -4023,7 +4023,7 @@ async def _test_UserOp_Apply(root: Root, file: MyIO):
         "proof": [{"operation": "Obvious", "facts": []}]})])
     print_header("Obvious fills the stack: its goal stays open to another Obvious", file)
     root.print(0, file)
-    file.write(f"barred from Obvious: {root.locate_node('1')._is_trivial is False}\n")
+    file.write(f"barred from Obvious: {bool(root.locate_node('1')._obvious_failures)}\n")
     await root.delete(["1"])
     root.session.age += 1
     await root.fill("1", [Apply.gen_single({
@@ -9250,7 +9250,7 @@ async def _test_Obtain_Rewrite_Scope(root: Root, file: MyIO):
 
 @model_test("UpstreamChangeResetsObvious", "Test_UpstreamChangeResetsObvious.thy", 11)
 async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
-    """_is_trivial lifecycle around failed Obvious attempts.
+    """Search history lifecycle around failed Obvious attempts.
 
     A failed Obvious leaving the tree does not retract its verdict on the
     goal: the auto-revert of a single-op fill used to clear the parent's
@@ -9258,7 +9258,7 @@ async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
     through.  What DOES clear the flag is an upstream change, because the
     goal's situation genuinely changed.  This test pins both halves:
 
-    1. single-op fill fails → node reverted, _is_trivial stays False, and an
+    1. single-op fill fails → node reverted, one failure remains, and an
        identical retry is blocked by GoalIsNontrivial;
     2. amend / insert_before of an upstream step reset the flag via
        _on_upstream_change, so Obvious can be attempted again."""
@@ -9295,9 +9295,9 @@ async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
     step2 = root.locate_node("2")
     assert isinstance(_outcome.failure, CannotEdit_EvaluationFailed), \
         f"Expected CannotEdit_EvaluationFailed but got {_outcome.failure!r}"
-    assert step2._is_trivial is False, \
-        f"Expected _is_trivial=False after single-op fill revert, got {step2._is_trivial}"
-    file.write("Single-op Obvious failure reverted; _is_trivial kept at False\n")
+    assert len(step2._obvious_failures) == 1, \
+        f"Expected one failed search after single-op fill revert, got {step2._obvious_failures}"
+    file.write("Single-op Obvious failure reverted; one failed search retained\n")
     print_header("After step 2.1 (Obvious fails on False, reverted)", file)
     root.print(0, file)
 
@@ -9307,11 +9307,11 @@ async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
     _outcome = await root.fill("2.1", [Obvious.gen_single({"facts": []})])
     assert isinstance(_outcome.failure, GoalIsNontrivial), \
         f"Expected GoalIsNontrivial on retry but got {_outcome.failure!r}"
-    assert step2._is_trivial is False, \
-        f"Expected _is_trivial=False after the blocked retry, got {step2._is_trivial}"
+    assert len(step2._obvious_failures) == 1, \
+        f"Expected one failed search after the blocked retry, got {step2._obvious_failures}"
     file.write("Obvious retry blocked by GoalIsNontrivial\n")
 
-    # amend step 1 → _on_upstream_change should reset step2._is_trivial
+    # amend step 1 → _on_upstream_change should reset the search history of step 2
     root.session.age += 1
     await root.amend("1", [Have.gen_single({
         "thought": "amended helper",
@@ -9319,9 +9319,9 @@ async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
         "name": "sum",
     })])
     step2 = root.locate_node("2")
-    assert step2._is_trivial is None, \
-        f"Expected _is_trivial=None after amend of predecessor, got {step2._is_trivial}"
-    file.write("After amend: step2._is_trivial correctly reset to None\n")
+    assert not step2._obvious_failures, \
+        f"Expected no failed searches after amend of predecessor, got {step2._obvious_failures}"
+    file.write("After amend: failed searches cleared\n")
     print_header("After amending step 1", file)
     root.print(0, file)
 
@@ -9338,16 +9338,16 @@ async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
     # Keep asserting on the same node object: the insertion renumbers the
     # "bad" block from step 2 to step 3, so re-locating "2" would find the
     # freshly inserted Have instead.
-    step2._is_trivial = False
+    step2._obvious_failures = {frozenset(): FailureReason("search failed")}
     root.session.age += 1
     await root.insert_before("2", [Have.gen_single({
         "thought": "inserted step",
         "statement": {"english": "True", "conclusion": "True"},
         "name": "ins",
     })])
-    assert step2._is_trivial is None, \
-        f"Expected _is_trivial=None after insert_before, got {step2._is_trivial}"
-    file.write("After insert_before: step2._is_trivial correctly reset to None\n")
+    assert not step2._obvious_failures, \
+        f"Expected no failed searches after insert_before, got {step2._obvious_failures}"
+    file.write("After insert_before: failed searches cleared\n")
     print_header("After inserting before step 2", file)
     root.print(0, file)
 
@@ -9361,20 +9361,9 @@ async def _test_UpstreamChangeResetsObvious(root: Root, file: MyIO):
 
 @model_test("MultiAmendHaveObviousUnblocked", "Test_MultiAmendHaveObviousUnblocked.thy", 8)
 async def _test_MultiAmendHaveObviousUnblocked(root: Root, file: MyIO):
-    """Multi-amend [Have, Obvious] via _insert_before_child must NOT be
-    blocked by a stale _is_trivial=False left over from a prior failed
-    Obvious.  The Have step changes the proof state, so the subsequent
-    Obvious should be allowed to construct and evaluate.
-
-    Since the _is_trivial reset on TERMINATE_AND_REVERT (923e624), a failed
-    single-op Obvious fill no longer leaves the flag False — the failed
-    Obvious must stay in the tree, which a multi-op fill batch provides
-    (its failure path is CONTINUE, no auto-revert).
-
-    Scenario: fill step 1 with Have(False), multi-op fill 1.1 with
-    [Have(True), Obvious] whose trailing Obvious fails on the False goal
-    and is kept (sets _is_trivial=False on the 1-block), then multi-amend
-    the failed Obvious at 1.2 with [Have(True), Obvious(using it)]."""
+    """An intervening Have changes the proof state. A previous failure
+    on the original goal must not block the following Obvious when the
+    agent replaces a failed leaf with [Have, Obvious]."""
     from .mcp_http_server import _edit_tool_logic
     print_header("Initial YAML", file)
     root.print(0, file)
@@ -9391,7 +9380,7 @@ async def _test_MultiAmendHaveObviousUnblocked(root: Root, file: MyIO):
 
     # Steps 1.1 + 1.2: multi-op fill whose trailing Obvious fails on the
     # False goal.  The multi-op failure path is CONTINUE (no auto-revert),
-    # so the failed Obvious stays at 1.2 and _is_trivial=False persists.
+    # so the failed Obvious stays at 1.2 and one failed search persists.
     root.session.age += 1
     await root.fill("1.1", [
         Have.gen_single({
@@ -9403,15 +9392,15 @@ async def _test_MultiAmendHaveObviousUnblocked(root: Root, file: MyIO):
         Obvious.gen_single({"facts": []}),
     ])
     step1 = root.locate_node("1")
-    assert step1._is_trivial is False, \
-        f"Expected _is_trivial=False after kept Obvious failure, got {step1._is_trivial}"
-    print_header("[2] fill 1.1 with [Have True, Obvious] — Obvious fails and is kept, _is_trivial=False", file)
+    assert len(step1._obvious_failures) == 1, \
+        f"Expected one failed search after kept Obvious failure, got {step1._obvious_failures}"
+    print_header("[2] fill 1.1 with [Have True, Obvious] — Obvious fails and is kept, one failed search", file)
     root.print(0, file)
 
     # Multi-amend the failed Obvious at step 1.2 with [Have(True), Obvious].
     # amend_me sees len(gns)==2 → delete 1.2, then _insert_before_child
     # inserts [Have, Obvious] at the former slot.
-    # BUG (before fix): _is_trivial=False on step-1 block rejects the Obvious
+    # BUG (before fix): one failed search on step-1 block rejects the Obvious
     # during construction via GoalIsNontrivial, even though the Have changes
     # the proof state.
     root.session.age += 1
@@ -12710,7 +12699,7 @@ async def _test_branch_exhaustiveness(root: Root, file: MyIO):
     # P ∨ Q is not exhaustive. The two case proofs should still run.
     await edit("goal4.1", branch("P", other="Q"))
     zero = cast(GoalNode, root.locate_node("goal4.1.0"))
-    assert not zero.sub_nodes and not zero.is_proof_finished() and zero._is_trivial is None
+    assert not zero.sub_nodes and not zero.is_proof_finished() and not zero._obvious_failures
     assert all(cast(GoalNode, root.locate_node(f"goal4.1.{i}")).is_proof_finished() for i in (1, 2))
     await root.locate_node("goal4.1")._refresh_me_alone(False)
     assert not zero.sub_nodes
@@ -19495,7 +19484,7 @@ async def _test_TacticPrompt(root: Root, file: MyIO):
     assert sp is None
     # the task's words open the message, the long variant (has_system False)
     # follows, and the block ends it
-    assert ip.startswith("THE TASK'S INITIAL\nAn incomplete proof is provided in `proof.yaml`")
+    assert ip.startswith("THE TASK'S INITIAL\nComplete the following proof using the proof tools.")
     assert ip.endswith(f"if you believe so.\n{head}\n- auto: {other[2]}\n- {name}: {declared.interpretation}\n")
     runtime.task = UsualTask("")
     session.role = Role_Worker(target=cast(NonLeaf_Node, root.sub_nodes[1]))
@@ -19567,11 +19556,14 @@ async def _test_TaskPlacement(root: Root, file: MyIO):
         marked = await session._compute_initial_prompt()
         check(f"{label}: initial message is the marker line, then the usual one",
               marked == f"[I {type(role).__name__} True]\n" + usual)
-    for (label, role), opening in zip(roles, ("An incomplete proof is provided in `proof.yaml`",
-                                              "Prove the following goal.\nThe proof state is in `proof.yaml`")):
+    for (label, role), opening in zip(roles, ("Complete the following proof using the proof tools.",
+                                              "Prove the following goal.\n\n")):
         session.role = role
         runtime.task = _NoSystem("")
         plain = await session._compute_initial_prompt()
+        if isinstance(role, Role_Worker):
+            scope = session._initial_proof_state.strip()
+            assert scope and scope in plain and "proof.yaml" not in plain
         runtime.task = _MarkedNoSystem("")
         check(f"{label}, no system prompt: system prompt is None", await session.system_prompt() is None)
         ip = await session._compute_initial_prompt()

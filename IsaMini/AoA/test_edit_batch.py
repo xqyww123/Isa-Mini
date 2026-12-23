@@ -191,6 +191,31 @@ def test_mcp_batch_executes_valid_items_and_reports_rejected_ones(session, era, 
     mcp.P._write_quickview.assert_awaited_once()
 
 
+@pytest.mark.parametrize("flat", [False, True])
+def test_mcp_legacy_statements_before_sdk_validation(session, flat):
+    from IsaMini.AoA.driver_codex import Codex_Driver
+    if flat:
+        session.transform_tool_schema = Codex_Driver.transform_tool_schema.__get__(session)
+    obtain = dict(operation="Obtain", thought="Choose x.", variables=[dict(name="x", type="nat")],
+                  constraints=[dict(name="eq", statement=dict(english="zero", isabelle="x = 0"))])
+    branch = dict(operation="Branch", thought="Compare x with zero.", cases=[
+        dict(name="pos", statement=dict(english="positive", isabelle="x > 0", conclusion="x > 0")),
+        dict(name="zero", statement=dict(english="zero", isabelle="x = 0"))])
+    bad = copy.deepcopy(branch)
+    bad["cases"][0]["statement"]["conclusion"] = "False"
+    args = dict(edits=[fill("1", obtain), fill("2", branch), fill("3", bad)])
+
+    async def calls(client):
+        return wire(await client.call_tool("edit", args))
+
+    reply = asyncio.run(served(session, "handshake", calls))
+    assert "conflicting conclusion and isabelle" in reply["content"][0]["text"]
+    assert [call.args[0] for call in session.root.fill.await_args_list] == ["1", "2"]
+    for call, key in zip(session.root.fill.await_args_list, ("constraints", "cases")):
+        op, = call.args[1]
+        assert all(set(x["statement"]) == {"english", "conclusion"} for x in op.raw[key])
+
+
 def test_batch_driver_schemas(session):
     from IsaMini.AoA.driver_openai_api import DeepSeekProvider, OpenAIBase
     schema = mcp._edit_schema_for(session.runtime)

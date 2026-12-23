@@ -107,8 +107,11 @@ class _CorruptedHistoryError(Chat_Restart):
 
 @agent_driver("ClaudeCode")
 class ClaudeCode(LMDriver):
+    # Proof requests are charged by ToolExecutor when they actually reach
+    # the MCP server. The CLI hook owns only native tool charges.
+    MCP_COUNT_ON_DISPATCH = True
     _NON_PROOF_TOOLS = [
-        'Read', 'Grep', 'Write', 'Edit', 'Skill', 'Agent',
+        'Read', 'Write', 'Edit', 'Skill', 'Agent',
         'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate',
         'WebFetch', 'WebSearch', 'ExitPlanMode', 'MCPSearch', 'ToolSearch',
     ]
@@ -116,7 +119,7 @@ class ClaudeCode(LMDriver):
         "query":  "mcp__proof__query",
         "edit":   "mcp__proof__edit",
         "delete": "mcp__proof__delete",
-        "recall": "Read",
+        "recall": "mcp__proof__recall",
         "recall_removed": "mcp__proof__recall_removed",
         "request": "mcp__proof__request",
         "report": "mcp__proof__report",
@@ -271,6 +274,7 @@ class ClaudeCode(LMDriver):
             cwd=self.working_dir,
             permission_mode="default",
             allowed_tools=self._role_allowed_tools(),
+            disallowed_tools=["Grep"],
             mcp_servers={"proof": _proof_server(self._mcp_url)},
             env=_CLI_ENV,
             settings=json.dumps({"autoCompactWindow":
@@ -365,23 +369,30 @@ class ClaudeCode(LMDriver):
             except Exception as e:
                 self.debug_info(f"[CLEANUP] Failed to remove temporary directory {self.working_dir}: {e}")
 
-    def _get_tool_not_allowed_reason(self, tool: str, tool_input: dict) -> str:
-        """Generate detailed rejection reason for tools not in whitelist."""
+    def _get_tool_not_allowed_reason(self, tool: str) -> str:
+        """Generate a rejection without exposing internal file paths."""
         reason = P.tool_not_allowed_base(tool)
-
-        if tool == "Edit":
-            # Check if editing proof.yaml
-            target_file = tool_input.get('file_path', '')
-            if target_file.endswith('proof.yaml') or 'proof.yaml' in target_file:
-                reason += P.edit_tool_use_mcp_for_proof_yaml()
-            else:
-                reason += P.edit_tool_only_proof_yaml()
+        if tool == "Grep":
+            reason += P.use_recall(self.tool_name(TOOL_READ))
         elif tool == "AskUserQuestion":
             reason += P.ASK_USER_QUESTION_REJECTION
         elif tool == "Bash":
             reason += P.BASH_REJECTION
-
         return reason
+
+    def _is_plan_file(self, cwd: str, path: object) -> bool:
+        # The native file tools are for Claude Code's planning files only.
+        # Resolve links and .. before deciding, including links out of plans/.
+        if not isinstance(path, str) or not path:
+            return False
+        try:
+            target = (Path(cwd) / path).resolve()
+            if target == Path(self.YAML_path).resolve():
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return (target.parts[-2:] == (".claude", "plan") or
+                any(p.parts[-2:] == (".claude", "plans") for p in target.parents))
 
     async def on_compact(
         self,
@@ -435,7 +446,7 @@ class ClaudeCode(LMDriver):
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
-                    "permissionDecisionReason": self._get_tool_not_allowed_reason(tool, tool_input),
+                    "permissionDecisionReason": self._get_tool_not_allowed_reason(tool),
                 },
             }
 
@@ -464,98 +475,39 @@ class ClaudeCode(LMDriver):
                 },
             }
 
-        # 3. For file tools, check path restrictions
-        if tool in ['Read', 'Grep', 'Write', 'Edit']:
-            # Get target file path
-            target_path = None
-            if tool == 'Read':
-                target_path = tool_input.get('file_path')
-            elif tool == 'Grep':
-                target_path = tool_input.get('path')
-            elif tool in ['Write', 'Edit']:
-                target_path = tool_input.get('file_path')
-
-            if target_path is None:
-                if tool == 'Grep':
-                    return {}
-
-            # Normalize paths for comparison
-            if target_path:
-                import os
-                target_path_abs = os.path.abspath(os.path.join(cwd, target_path))
-                yaml_path_abs = os.path.abspath(self.YAML_path)
-
-                # Normalize path separator for cross-platform checking
-                target_path_normalized = target_path_abs.replace(os.sep, '/')
-
-                is_in_claude_plan = ("/.claude/plans/" in target_path_normalized or
-                                    target_path_normalized.endswith("/.claude/plan"))
-                is_yaml = (target_path == self.YAML_path or target_path_abs == yaml_path_abs)
-
-                # .claude/plan files take all four file tools; proof.yaml is
-                # read-only to them (Read/Grep allowed, Write/Edit denied — the
-                # agent changes the proof through the `edit` tool, and
-                # `Session.refresh_YAML` regenerates the file); every other path
-                # is denied.
-                if is_in_claude_plan:
-                    pass
-                elif is_yaml:
-                    if tool in ['Write', 'Edit']:
-                        return {
-                            "continue_": False,
-                            "hookSpecificOutput": {
-                                "hookEventName": "PreToolUse",
-                                "permissionDecision": "deny",
-                                "permissionDecisionReason": f"Cannot use `{tool}` on proof.yaml. Use the `{self.tool_name(TOOL_EDIT)}` tool instead.",
-                            },
-                        }
-                else:
-                    return {
-                        "continue_": False,
-                        "hookSpecificOutput": {
-                            "hookEventName": "PreToolUse",
-                            "permissionDecision": "deny",
-                            "permissionDecisionReason": P.path_access_denied(tool, self.YAML_path, target_path),
-                        },
-                    }
+        # 3. Proof state is accessed exclusively through proof MCP tools.
+        if tool in ("Read", "Write", "Edit") and not self._is_plan_file(
+                cwd, tool_input.get("file_path")):
+            hint = (P.use_recall(self.tool_name(TOOL_READ)) if tool == "Read"
+                    else P.use_edit(self.tool_name(TOOL_EDIT)))
+            return {
+                "continue_": False,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": P.PLAN_FILES_ONLY + hint,
+                },
+            }
 
         # 4. Passed all checks, allow execution
         if self._model_time_start is not None:
             self.total_model_time += time() - self._model_time_start
             self._model_time_start = None
-        self.total_tool_calls += 1
-        audit.counted()
-        if not self.is_proof_tool(tool) or tool == self.tool_name(TOOL_READ):
-            self.log_tool_call(tool, tool_input)
-
-        # Runaway-loop guard for `recall`, which maps to the SDK-native `Read`
-        # and so never reaches ToolExecutor.execute (where proof tools are
-        # counted). Count identical Reads here and force a restart at the
-        # threshold — same gating as execute (main agent, no restart/refresh
-        # already pending, no parked non-forking interaction). Only `Read` is
-        # counted here, so proof tools (also seen by this hook) are not
-        # double-counted. Deny the repeated Read; the restart discards the turn.
-        if (tool == self.tool_name(TOOL_READ) and self.is_major
-                and self.quit_info is None
-                and self._nf_pending_interaction is None):
-            sig = f"recall\x00{json.dumps(tool_input, sort_keys=True, default=str)}"
-            if self._note_repeat(sig):
-                self.log_AoA_opr(
-                    f"Loop detected: {LOOP_REPEAT_THRESHOLD} identical recall "
-                    f"calls in a row; restarting context")
-                self._log_meta("LOOP_RESTART", tool="recall")
-                await self.request_restart()
-                audit.end("rejected", "loop_restart")
+        if not self.is_proof_tool(tool):
+            if self.quit_info is not None or self.check_budget():
+                await self.interrupt()
+                audit.end("rejected", "budget")
                 return {
                     "continue_": False,
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
                         "permissionDecision": "deny",
-                        "permissionDecisionReason": (
-                            f"Loop detected: {LOOP_REPEAT_THRESHOLD} identical "
-                            f"recall calls; restarting context."),
+                        "permissionDecisionReason": "Session stopping. No further tools are available.",
                     },
                 }
+            self.total_tool_calls += 1
+            audit.counted()
+            self.log_tool_call(tool, tool_input)
         return {}
 
     async def _resume_model_timer(
@@ -764,19 +716,20 @@ class ClaudeCode(LMDriver):
                         # A deferred Chat_Restart raises out of the pump here,
                         # BEFORE the retry bookkeeping below.
                         await self._pump_response(client, self)
+                        if self.quit_info is not None:
+                            break
+                        # A successful edit can have used the last available
+                        # call. Check the call limit only if more work remains.
+                        unfinished_nodes = self.proof_scope_unfinished_nodes()
+                        if not unfinished_nodes or self.check_budget():
+                            break
+                        self._retry_count += 1
                         if self.check_budget():
                             break
-                        unfinished_nodes = self.proof_scope_unfinished_nodes()
-                        if unfinished_nodes and self.quit_info is None:
-                            self._retry_count += 1
-                            if self.check_budget():
-                                break
-                            retry_prompt = self.retry_prompt(unfinished_nodes)
-                            self.log_retry(unfinished_nodes, retry_prompt)
-                            await client.query(with_refresh_status(self, retry_prompt))
-                            self._model_time_start = time()
-                        else:
-                            break
+                        retry_prompt = self.retry_prompt(unfinished_nodes)
+                        self.log_retry(unfinished_nodes, retry_prompt)
+                        await client.query(with_refresh_status(self, retry_prompt))
+                        self._model_time_start = time()
             except LMUnreachable as e:
                 # Unauthenticated CLI: give up cleanly through quit_info rather than
                 # spinning to the retry limit, which reported the infrastructure failure
@@ -946,6 +899,7 @@ class ClaudeCode(LMDriver):
             # conversation's cached prefix; fork narrowing happens in
             # permission_control instead.
             allowed_tools=self._role_allowed_tools(),
+            disallowed_tools=["Grep"],
             mcp_servers={"proof": _proof_server(fork_url)},
             env=_CLI_ENV,
             settings=json.dumps({"autoCompactWindow":

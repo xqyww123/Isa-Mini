@@ -265,6 +265,8 @@ class LMDriver(Session):
                 self.warn_AoA_opr("Transient API error, retrying in 2s "
                                   f"(the chat history is discarded): {e}")
                 await asyncio.sleep(2)
+            # All three drivers start a fresh chat on this outer retry.
+            self._reset_view_state()
 
     async def _run_agent_loop(self):
         raise NotImplementedError

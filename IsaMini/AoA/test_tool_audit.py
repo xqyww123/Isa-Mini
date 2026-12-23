@@ -193,7 +193,7 @@ def test_claude_client_hooks():
         d.working_dir, d.YAML_path = "/tmp", "/tmp/proof.yaml"
         d.total_model_time = 0
         events = capture(d)
-        read = dict(tool_name="Read", tool_input={"file_path": d.YAML_path})
+        read = dict(tool_name="Read", tool_input={"file_path": ".claude/plans/example.md"})
         with patch.object(cc, "ClaudeSDKClient") as sdk:
             async with d._sdk_client(cc.ClaudeAgentOptions()):
                 hooks = sdk.call_args.kwargs["options"].hooks
@@ -201,7 +201,7 @@ def test_claude_client_hooks():
                 post = hooks["PostToolUse"][0].hooks[0]
                 fail = hooks["PostToolUseFailure"][0].hooks[0]
                 assert (await pre(dict(tool_name="forbidden"), "x", {}))["continue_"] is False
-                assert await pre(dict(tool_name="Grep"), "g", {}) == {}
+                assert (await pre(dict(tool_name="Grep"), "g", {}))["continue_"] is False
                 assert await pre(read, "r", {}) == {}
                 assert await pre(read, "i", {}) == {}
                 assert await pre(read, "lost", {}) == {}
@@ -215,14 +215,15 @@ def test_claude_client_hooks():
                 await hooks["PreToolUse"][0].hooks[0](read, "lost", {})
                 await post(dict(hook_event_name="PostToolUse"), "lost", {})
                 await hooks["PostToolUseFailure"][0].hooks[0](dict(hook_event_name="PostToolUseFailure"), "lost", {})
+                # Only dispatch to the proof MCP server checks for repeated
+                # proof calls. Native reads of the plan are independent.
                 with patch.object(d, "request_restart") as restart:
-                    denied = await hooks["PreToolUse"][0].hooks[0](read, "loop", {})
-                    assert denied["continue_"] is False
-                    restart.assert_awaited_once()
+                    assert await hooks["PreToolUse"][0].hooks[0](read, "loop", {}) == {}
+                    await hooks["PostToolUse"][0].hooks[0](dict(hook_event_name="PostToolUse"), "loop", {})
+                    restart.assert_not_awaited()
         assert [e["provider_id"] for e in events if e["phase"] == "counted"] == ["r", "i", "lost", "lost", "loop"]
         assert [e["status"] for e in reconcile(d, events, "claude")] == [
-            "rejected", "error", "completed", "cancelled", "unknown", "error", "rejected"]
-        assert events[-1]["reason"] == "loop_restart"
+            "rejected", "rejected", "completed", "cancelled", "unknown", "error", "completed"]
 
     asyncio.run(run())
 

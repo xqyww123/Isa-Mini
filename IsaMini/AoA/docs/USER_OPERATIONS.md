@@ -317,7 +317,7 @@ and what `UserNode` adds:
 
 | member | what it is |
 | --- | --- |
-| `construct_schema: dict` | this operation's `$defs` entry of the `edit` schema (§5.3): `properties.operation` a `const` of the name, `thought`, the fields, `description`, `additionalProperties: false`; a sub-proof field is named `proof` (one sub-proof) or `proofs` (a list of them), and no other field, at any depth, is named so: `_flatten_edit_schema_deepseek` drops fields by these names (§5.3) |
+| `construct_schema: dict` | this operation's `$defs` entry of the `edit` schema (§5.3): `properties.operation` a `const` of the name, optional `thought`, the fields, `description`, `additionalProperties: false`; a sub-proof field is named `proof` (one sub-proof) or `proofs` (a list of them), and no other field, at any depth, is named so: `_flatten_edit_schema_deepseek` drops fields by these names (§5.3) |
 | `payload(self) -> Any` | the Python value sent as the argument; Isabelle text in it already through `ascii_of_unicode`, as the `Minilang_Operation` factories do |
 | `unpack_own_message(cls, value) -> Message` | decodes a tag-21 message of this operation (§3); `UserNode`'s default raises an `InternalError` naming the operation — `User operation "Apply": its pack_message reported a message its node class does not decode.` |
 
@@ -358,7 +358,7 @@ class Apply(UserNode, SubgoalMaker):     # a method leaves N subgoals, each a ch
             "operation": {"const": "Apply", "type": "string"},
             "thought": {"$ref": "#/$defs/Thought"},
             "method": {"type": "string", "description": "Isabelle method text, e.g. `(simp add: foo)`"}},
-        "required": ["operation", "thought", "method"]}
+        "required": ["operation", "method"]}
     def __init__(self, config, arg):
         super().__init__(config, arg.get("thought", ""), [])   # StdBlock's third argument: the child nodes
         self.method = arg["method"]
@@ -533,8 +533,10 @@ fork's context), and does not store it on the task (one task serves
 every session of the call, and the hooks run concurrently). As the hooks'
 docstrings say, the system prompt may depend only on the task, the role
 and the session's configuration, since the session may build it again at
-any time; the initial message is memoized and resent at compaction and
-restart. A task whose prompts are not the framework's at all derives from
+any time. The session caches the initial message. When AoA rebuilds the
+conversation after compaction or a restart, the main agent and workers
+receive a new message with the current proof in their own scope. A task
+whose prompts are not the framework's at all derives from
 `Task` and implements the two hooks itself.
 
 ---

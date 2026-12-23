@@ -1020,13 +1020,13 @@ async def _read_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
 
     yaml_path: str | None = getattr(session, "YAML_path", None)
     if yaml_path is None:
-        raise InternalError("proof.yaml path not configured")
+        raise InternalError("Proof state unavailable")
 
     try:
         with open(yaml_path, encoding="utf-8") as f:
             all_lines = f.readlines()
     except FileNotFoundError:
-        raise InternalError(f"proof.yaml not found at {yaml_path}")
+        raise InternalError("Proof state unavailable")
     if session._nf_pending_interaction is not None:
         # The live tree may be halfway through an edit. Keep the frozen lines
         # and their numbering, suppressing only hints recorded by its writer.
@@ -2185,7 +2185,7 @@ _ACT = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     # `edit` carries no schema here: _tool_schemas_for builds the call's own from
     # the base and the call's user operations (docs/USER_OPERATIONS.md, section 5.3).
-    "edit":   {"description": "Edit the proof.yaml file", "annotations": _MUT},
+    "edit":   {"description": P.EDIT_TOOL_DESCRIPTION, "annotations": _MUT},
     "delete": {"description": "Delete proof steps", "schema": _cc_delete_schema, "annotations": _MUT},
     "query":  {"description": "Search for Isabelle entities by semantic similarity, patterns, or exact name/term. "
                 "Use exact_name to look up definitions; "
@@ -2197,7 +2197,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "Some trivial facts (e.g. `prime 7`) may not be found by `query` — declare them "
                 "with `Have` and prove them with `Obvious`.",
                "schema": _cc_query_schema, "annotations": _RO},
-    "recall": {"description": "Recall proof state from `proof.yaml`. Use only when you have lost track.", "schema": _cc_read_schema, "annotations": _RO},
+    "recall": {"description": config.RECALL_DESCRIPTION, "schema": _cc_read_schema, "annotations": _RO},
     "recall_removed": {"description": "Browse proof steps that were archived before deletion.", "schema": _cc_recall_removed_schema, "annotations": _RO},
     "request": {"description": config.request_tool_description(),
                 "schema": _cc_request_lemmas_schema, "annotations": _ACT},
@@ -2246,7 +2246,13 @@ def _edit_schema_for(runtime: Runtime) -> dict:
     schema = copy.deepcopy(BASE_EDIT_SCHEMA)
     for name, meta in runtime.operations.items():
         if name not in BUILTIN_OPERATIONS:
-            schema["$defs"][name] = meta.cls.schema_for_call(runtime)
+            # Match the built-ins even when a plugin declares its fields in
+            # another order. Leave the plugin's own schema untouched.
+            op = meta.cls.schema_for_call(runtime)
+            props = op["properties"]
+            bodies = {"proof", "proofs"}  # UserNode sub-proof fields
+            ordered = sorted(props, key=lambda k: (k != "operation", k in bodies))
+            schema["$defs"][name] = {**op, "properties": {k: props[k] for k in ordered}}
             schema["$defs"]["Operation"]["anyOf"].append({"$ref": f"#/$defs/{name}"})
     # Advertise both the original arguments and a non-recursive array of
     # those arguments. Tool providers disallow a union at the schema root.
@@ -2426,6 +2432,7 @@ class ToolExecutor:
     """Direct in-process tool dispatch. Used by both MCP server and APIDriver."""
 
     _count_on_dispatch = False
+    _audit_source = "mcp"
     _SEARCH_HINT = (
         "\n\n---\n"
         "Hint: You've spent a while searching. What you need might not be "
@@ -2436,7 +2443,8 @@ class ToolExecutor:
 
     def __init__(self, session: Session, *, count_on_dispatch: bool = False):
         self._session = session
-        self._count_on_dispatch = count_on_dispatch
+        self._audit_source = "api" if count_on_dispatch else "mcp"
+        self._count_on_dispatch = count_on_dispatch or getattr(type(session), "MCP_COUNT_ON_DISPATCH", False)
         self._subagent_lock = asyncio.Lock()
         self._last_mutate_fail_time: float = float("-inf")
         self._channel = InteractionChannel()
@@ -2645,31 +2653,41 @@ class ToolExecutor:
         Edit, delete, request, and subagent run as channel-connected Tasks
         (supporting non-forking interactions); other tools run inline.
         """
-        source = "api" if self._count_on_dispatch else "mcp"
-        audit = ToolAudit(self._session, source, name, provider_id)
+        audit = ToolAudit(self._session, self._audit_source, name, provider_id)
+        return await self._execute_audited(name, arguments, audit)
+
+    async def _reserve_slot(self, audit: ToolAudit) -> int | tuple[str, bool]:
+        """Return the pre-call counter, or the rejection to send to the caller."""
+        session = self._session
+        if session.quit_info is not None:
+            return await self._reject_budget(audit, "session_quit")
+        if session.check_budget():
+            return await self._reject_budget(audit)
+        # No await between checking and charging the shared budget.
+        calls_before = session.total_tool_calls
+        session.total_tool_calls = calls_before + 1
+        audit.counted()
+        return calls_before
+
+    async def _execute_audited(self, name: str, arguments: dict, audit: ToolAudit,
+                               calls_before: int | None = None) -> tuple[str, bool]:
         with audit.guard():
-            result, is_error = await self._dispatch(name, arguments, audit)
+            bind_session_context(self._session)
+            if self._count_on_dispatch and calls_before is None:
+                slot = await self._reserve_slot(audit)
+                if not isinstance(slot, int):
+                    return slot
+                calls_before = slot
+            result, is_error = await self._dispatch(name, arguments, audit, calls_before)
             if is_error:
                 audit.end("error", "tool_error")
             else:
                 audit.end("completed", "returned")
             return result, is_error
 
-    async def _dispatch(self, name: str, arguments: dict, audit: ToolAudit) -> tuple[str, bool]:
+    async def _dispatch(self, name: str, arguments: dict, audit: ToolAudit,
+                        calls_before: int | None) -> tuple[str, bool]:
         session = self._session
-        bind_session_context(session)
-
-        # API: reserve a shared slot before validation, with no await between
-        # check and increment. Parallel queries and nested calls see it too.
-        calls_before = None
-        if self._count_on_dispatch:
-            if session.quit_info is not None:
-                return await self._reject_budget(audit, "session_quit")
-            if session.check_budget():
-                return await self._reject_budget(audit)
-            calls_before = session.total_tool_calls
-            session.total_tool_calls = calls_before + 1
-            audit.counted()
 
         # Corruption gate, BEFORE logging tool arguments: a lone UTF-16
         # surrogate in tool input (a streaming decode halves a non-BMP char)
@@ -2689,8 +2707,8 @@ class ToolExecutor:
             return ("Input validation error: argument text contains an "
                     "unpaired UTF-16 surrogate.", True)
 
-        # MCP drivers count externally. Keep their original per-call gate.
-        # Rechecking an API reservation here would refuse its last slot.
+        # Externally counted MCP drivers retain their per-call gate.
+        # Rechecking a reservation here would refuse its last slot.
         if not self._count_on_dispatch and session.check_budget():
             return await self._reject_budget(audit)
 
@@ -2872,6 +2890,8 @@ class ToolExecutor:
             # Otherwise take the same rail as the LMUnreachable branch above: a
             # terminal quit_info, which check_budget() honours, instead of taking
             # the whole single-process host down with every concurrent proof on it.
+            if isinstance(e, OSError) and e.filename and e.filename == getattr(session, "YAML_path", None):
+                msg = "Proof state unavailable"
             session.settle_quit(TechnicalFailure(detail=msg))
             audit.end("error", "technical_failure")
             return (msg, True)
@@ -2902,14 +2922,24 @@ def _create_mcp_server(session: Session) -> MCPServer:
     tool server validates a call's arguments and turns a handler's exception
     into an ``isError`` result, alike on either mcp major."""
     executor = ToolExecutor(session)
+    # The SDK validates arguments between tools/call and this session's tool
+    # handler. Carry any pre-validation charge across that boundary only.
+    reservation: ContextVar[tuple[ToolAudit, int] | None] = ContextVar(
+        "mcp_reservation", default=None)
 
     def handler(name: str):
         async def call(arguments: dict[str, Any]) -> dict[str, Any]:
             bind_session_context(session)
+            reserved = reservation.get()
+            if reserved is not None:
+                reservation.set(None)  # do not propagate into nested tool work
             perm_error = _check_tool_permission(session, name)
             if perm_error:
-                ToolAudit(session, "mcp", name).end("rejected", "permission")
+                audit = reserved[0] if reserved is not None else ToolAudit(session, "mcp", name)
+                audit.end("rejected", "permission")
                 result, is_error = perm_error, True
+            elif reserved is not None:
+                result, is_error = await executor._execute_audited(name, arguments, *reserved)
             else:
                 result, is_error = await executor.execute(name, arguments)
             content = [{"type": "text", "text": result}]
@@ -2947,13 +2977,13 @@ def _create_mcp_server(session: Session) -> MCPServer:
                                         sdk_schema=edit_schema, reserved=reserved)
         return normalized
 
+    def reject(text):
+        return CallToolResult(is_error=True, content=[TextContent(type="text", text=text)])
+
     async def call_with_normalized_edit(ctx, params):
         raw = params.arguments
         if params.name != TOOL_EDIT or not raw:
             return await entry.handler(ctx, params)
-
-        def reject(text):
-            return CallToolResult(is_error=True, content=[TextContent(type="text", text=text)])
 
         if _find_lone_surrogate(raw):
             return reject("Input validation error: argument text contains an unpaired UTF-16 surrogate.")
@@ -3002,7 +3032,27 @@ def _create_mcp_server(session: Session) -> MCPServer:
             _mcp_batch.reset(batch_token)
             _mcp_edit_input.reset(token)
 
-    server.add_request_handler("tools/call", entry.params_type, call_with_normalized_edit)
+    async def counted_call(ctx, params):
+        # ClaudeCode charges every MCP attempt, including those rejected by
+        # edit normalization or the SDK before a tool handler is invoked.
+        bind_session_context(session)
+        audit = ToolAudit(session, "mcp", params.name)
+        with audit.guard():
+            slot = await executor._reserve_slot(audit)
+            if not isinstance(slot, int):
+                return reject(slot[0])
+            token = reservation.set((audit, slot))
+            try:
+                result = await call_with_normalized_edit(ctx, params)
+                # ToolAudit.end is idempotent. Handled requests already ended
+                # their own audit, leaving only pre-dispatch rejections here.
+                audit.end("rejected", "validation")
+                return result
+            finally:
+                reservation.reset(token)
+
+    server.add_request_handler("tools/call", entry.params_type,
+                               counted_call if executor._count_on_dispatch else call_with_normalized_edit)
     return server
 
 

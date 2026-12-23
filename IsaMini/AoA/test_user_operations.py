@@ -40,7 +40,7 @@ def schema_of(name: str, **extra) -> dict:
             "operation": {"const": name, "type": "string"},
             "thought": {"$ref": "#/$defs/Thought"},
             "method": {"type": "string"}},
-        "required": ["operation", "thought", "method"],
+        "required": ["operation", "method"],
         **extra}
 
 
@@ -315,6 +315,20 @@ def session_with(*names: str, tactics: 'tuple[tuple[str, str, str, bool, bytes],
     return s
 
 
+def test_edit_operations_lead_with_their_tag_and_end_with_proofs(registries):
+    block = sample_block("LateTag")
+    props = block.construct_schema["properties"]
+    block.construct_schema["properties"] = {
+        "proof": props["proof"], "body": {"type": "string"}, **props}
+    defs = mcp._edit_schema_for(session_with("LateTag").runtime)["$defs"]
+    assert list(block.construct_schema["properties"]) == ["proof", "body", "operation", "thought", "method"]
+    assert list(defs["LateTag"]["properties"]) == ["operation", "body", "thought", "method", "proof"]
+    for ref in defs["Operation"]["anyOf"]:
+        fields = list(defs[ref["$ref"].split("/")[-1]]["properties"])
+        assert fields[0] == "operation"
+        assert fields == sorted(fields, key=lambda k: k in {"proof", "proofs", "exhaustiveness_proof"})
+
+
 def test_the_calls_edit_schema_carries_its_user_operations(registries):
     sample_block(); sample_leaf()          # registered in the other order
     s = session_with("SampleLeaf", "SampleBlock")
@@ -528,6 +542,38 @@ def test_an_empty_whitelist_has_no_tactic_operation(registries):
     schema = mcp._edit_schema_for(rt)
     assert "Tactic" not in schema["$defs"]
     assert {"$ref": "#/$defs/Tactic"} not in schema["$defs"]["Operation"]["anyOf"]
+
+
+def test_thought_is_optional_for_all_proof_operations(registries):
+    sample_leaf()
+    schema = mcp._edit_schema_for(Runtime(["SampleLeaf"], [SIMP]))
+    defs = schema["$defs"]
+    flat = mcp._flatten_edit_schema(schema)
+    strict_forms = (_flatten_edit_schema_deepseek(schema), _strictify_schema(flat))
+    for ref in defs["Operation"]["anyOf"]:
+        name = ref["$ref"].split("/")[-1]
+        has_thought = name not in {"Obvious", "Contradiction"}
+        for op in (defs[name], member_of(flat, name)):
+            assert "thought" not in op.get("required", []), name
+            assert ("thought" in op["properties"]) == has_thought, name
+        if has_thought:
+            for strict in strict_forms:
+                thought = member_of(strict, name)["properties"]["thought"]
+                check = jsonschema.Draft202012Validator(thought)
+                assert check.is_valid(None) and check.is_valid("Reason") and not check.is_valid(42)
+    merged = mcp._merge_edit_operations_schema(flat)
+    assert "thought" not in merged["properties"]["proof_operations"]["items"].get("required", [])
+
+    have = dict(operation="Have", name="h", statement=dict(english="Truth", conclusion="True"),
+                proof=[dict(operation="Tactic", tactic="simp")])
+    edit = dict(action="fill", target_step="goal1.1", proof_operations=[have])
+    validator = jsonschema.Draft202012Validator(schema)
+    validator.validate(edit)
+    validator.validate({"edits": [edit]})
+    have["thought"] = "Useful intermediate fact."
+    validator.validate(edit)
+    have["thought"] = 42
+    assert not validator.is_valid(edit)
 
 
 def test_the_whitelist_places_tactic_with_its_enum(registries):

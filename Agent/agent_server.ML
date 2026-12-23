@@ -432,6 +432,8 @@ fun minilang_flat_goal_packer ctxt =
         packInt 0
   end
 
+exception USED_LEMMAS of string list
+
 fun minilang_message_packer ctxt (running_op : MiniLang_Agent_Plugin.registration option) =
   let val minilang_items_packer = minilang_items_packer ctxt
       val string_of_type = MiniLang_Agent.string_of_type ctxt
@@ -508,6 +510,8 @@ fun minilang_message_packer ctxt (running_op : MiniLang_Agent_Plugin.registratio
                 claim below and be dropped silently. *)
              | MiniLang_Agent.TACTIC_TIMES times =>
                  SOME (packPair (packInt, MiniLang_Agent.pack_times) (22, times))
+             | USED_LEMMAS names =>
+                 SOME (packPair (packInt, packList packString) (23, names))
              | Agent_Hint.HINT_NOTICE {name, text} =>
                  SOME (packPair (packInt, packPair (packString, packString))
                           (17, (name, text)))
@@ -1229,6 +1233,58 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
              else Exn.reraise exn
          | Exn.Res y => y)
 
+      (* Thm_Deps builds a lookup across the whole theory graph. Share it
+         within this call, without carrying the live theory into another run. *)
+      val base_deps = Lazy.lazy (fn () => Thm_Deps.thm_deps thy)
+
+      fun used_lemmas opr s0 s1 msgs =
+        let
+          val ctxt = Minilang.context_of s1
+          val thy' = Proof_Context.theory_of ctxt
+          fun deps thms =
+            if Context.eq_thy (thy, thy') then Lazy.force base_deps thms
+            else Thm_Deps.thm_deps thy' thms
+
+          (* Derive, Chaining and Compute prove new facts without changing
+             the leading sequent. Resolve the names in their reports with
+             the existing local binding / group selector rules. *)
+          fun results (Minilang.Internal (MiniLang_Agent.SPECIALIZE_RESULT xs)) = map fst xs
+            | results (Minilang.Internal (MiniLang_Agent.COMPUTE_RESULT (name, _))) = [name]
+            | results _ = []
+          fun noted () = deps (Minilang.resolve_simplify_premises ctxt (maps results msgs))
+
+          (* A solved goal still has a leading HHF, including the final
+             theorem. Compare derivation identities before and after the
+             step, equally for a fresh HAMMER and a cached method replay. *)
+          fun added () =
+            let
+              val st0 = Minilang.leading_proof_sequent_of s0
+              val st1 = Minilang.leading_proof_sequent_of s1
+              val prior = Intset.make (map (#serial o fst) (deps [st0]))
+            in filter_out (Intset.member prior o #serial o fst) (deps [st1]) end
+
+          (* Never compare across END/NEXT: the restored frame can contain
+             earlier steps that were absent from the just-closed frame. *)
+          val used =
+            (case opr of
+               MiniLang_Agent.HAMMER _ => added ()
+             | MiniLang_Agent.TACTIC _ => added ()
+             | MiniLang_Agent.SIMPLIFY _ => added ()
+             | MiniLang_Agent.UNFOLD _ => added ()
+             | MiniLang_Agent.RULE _ => added ()
+             | MiniLang_Agent.CASE_SPLIT _ => added ()
+             | MiniLang_Agent.INDUCT _ => added ()
+             | MiniLang_Agent.WITNESS _ => added ()
+             | MiniLang_Agent.CONTRADICTION _ => added ()
+             | MiniLang_Agent.SPLIT_CONJS => added ()
+             | MiniLang_Agent.SPLIT_CONJS2 => added ()
+             | MiniLang_Agent.USER _ => added ()
+             | MiniLang_Agent.SPECIALIZE _ => noted ()
+             | MiniLang_Agent.CHAINING _ => noted ()
+             | MiniLang_Agent.COMPUTE _ => noted ()
+             | _ => [])
+        in map (Thm_Name.print o snd) used end
+
       val proof_opr_callback = {
         name = \<^unchecked_name>\<open>IsaMini.proof_opr\<close>,
         on_interrupt = Remote_Procedure_Calling.Reraise,
@@ -1255,6 +1311,16 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                         (fn () => MiniLang_Agent.interpret (current_config ()) opr s0) ()
                     val ctxt' = Minilang.context_of s1
                     val msgs = clean_report ()
+                    (* Advisory metadata only. A promise in an unfinished
+                       derivation can make Thm.thm_deps unavailable. Do not
+                       reject a successful operation or charge proof replay. *)
+                    val msgs =
+                      if !replay_mode then msgs
+                      else
+                        (case try (used_lemmas opr s0 s1) msgs of
+                           SOME (names as _ :: _) =>
+                             msgs @ [Minilang.Internal (USED_LEMMAS names)]
+                         | _ => msgs)
                     (* the operation interpret_i ran, by the same lookup: its
                        pack_message may claim a message of this step *)
                     val running_op =
@@ -1821,6 +1887,82 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
         timeout = NONE
       }
 
+      (* Rank the proof's used facts in the worker's own context. The state
+         can contain later siblings beyond the worker's goal_count. *)
+      val mepo_used_facts_callback = {
+        name = \<^unchecked_name>\<open>IsaMini.mepo_used_facts\<close>,
+        on_interrupt = Remote_Procedure_Calling.Reraise,
+        arg_schema = unpackTuple5 (unpackString, unpackList unpackString,
+          unpackList unpackString, unpackInt, unpackInt),
+        ret_schema = packList packString,
+        function = (fn (state_id, names, exclude, max_facts, goal_count) =>
+          if max_facts <= 0 orelse goal_count <= 0 orelse null names then []
+          else
+            let
+              val state = get_state state_id
+              val ctxt = Minilang.context_of state
+              val thy = Proof_Context.theory_of ctxt
+              val facts = Proof_Context.facts_of ctxt
+
+              (* Use the same namespace as retrieve_entity. Split groups
+                 before ranking so selecting one member costs one slot. *)
+              fun resolve name =
+                let
+                  val (base, index) = Theory_Structure.parse_thm_name name
+                  val full = Facts.intern facts base
+                in
+                  if Long_Name.is_hidden (Facts.extern ctxt facts full) then []
+                  else
+                    (case Facts.lookup (Context.Proof ctxt) facts full of
+                      NONE => []
+                    | SOME {thms, ...} =>
+                        (case index of
+                          NONE => Thm_Name.make_list (full, thms)
+                        | SOME i =>
+                            if i >= 1 andalso i <= length thms andalso
+                               name = Thm_Name.print (base, i)
+                            then [((full, i), nth thms (i - 1))]
+                            else []))
+                end
+              val lookup = the_default [] o try resolve
+
+              fun strip goal =
+                let
+                  val st = Goal.init (Thm.cterm_of ctxt goal)
+                  val (_, hyps, concl) = ATP_Util.strip_subgoal st 1 ctxt
+                in (hyps, concl) end
+              val goals =
+                (case Minilang.leading_goal_data state of
+                  (NONE, _) => []
+                | (SOME _, _) =>
+                    Minilang.leading_proof_sequent_of state
+                    |> Minilang.goals_of' |> take goal_count |> map strip)
+              val premises = maps fst goals @ map snd (Minilang.get_local_facts state) @
+                map Thm.term_of (Assumption.all_assms_of ctxt)
+              val shown = fold (Termset.insert o Thm.prop_of o snd)
+                (maps lookup exclude) (Termset.make premises)
+              fun add (name, th) (seen, acc) =
+                let val prop = Thm.prop_of th in
+                  if Termset.member seen prop then (seen, acc)
+                  else (Termset.insert prop seen, (Thm_Name.print name, th) :: acc)
+                end
+              val candidates = fold add (maps lookup names) (shown, []) |> snd |> rev
+              val stature = (ATP_Problem_Generate.Global, ATP_Problem_Generate.General)
+              fun lazy_fact (name, th) = ((K name, stature), th)
+            in
+              if null goals orelse null candidates then []
+              else
+                Sledgehammer_MePo.mepo_suggested_facts ctxt
+                  (Sledgehammer_Commands.default_params thy []) max_facts NONE
+                  premises (Logic.mk_conjunction_balanced (map snd goals))
+                  (map lazy_fact candidates)
+                |> map (fst o fst)
+                |> filter (AList.defined (op =) candidates)
+                |> take max_facts
+            end),
+        timeout = NONE
+      }
+
       val check_looping_rules_callback = {
         name = \<^unchecked_name>\<open>IsaMini.check_looping_rules\<close>,
         on_interrupt = Remote_Procedure_Calling.Reraise,
@@ -2069,6 +2211,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           mk_callback contextual_thms_callback,
           mk_callback filtered_contextual_thms_callback,
           mk_callback fact_propositions_callback,
+          mk_callback mepo_used_facts_callback,
           mk_callback validate_prove_in_time_callback,
           mk_callback check_looping_rules_callback,
           Universal_Key.make_universal_key_callback' (SOME thm_cache) au,

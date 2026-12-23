@@ -236,7 +236,7 @@ def TACTIC(tactic_full: str, arguments: str, fact_refs: 'list[IsabelleFact]',
     },
     "proofs": { "$ref": "#/$defs/GivenLater" }
   },
-  "required": [ "operation", "thought", "tactic" ],
+  "required": [ "operation", "tactic" ],
   "type": "object"
 }
 ```

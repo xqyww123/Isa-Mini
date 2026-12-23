@@ -57,8 +57,8 @@ class Task(ABC):
     async def initial_prompt(self, role: Role_Major | Role_Worker, session: Session, has_system: bool) -> str:
         """The whole initial message; has_system says whether a system prompt is
         sent.  Session appends the tactic block when it is not; do not include it.
-        Session memoizes the result and resends it at compaction and restart, so do
-        not count on text that changes during the proof being refreshed.  A Task
+        Session memoizes the result. Opening messages are rebuilt at compaction
+        and restart to include the current scoped proof. A Task
         implementing this directly does not fill the nodes' .line values (Session
         does, before calling it)."""
 
@@ -190,8 +190,7 @@ class StdTask(Task):
                           if session.gate_global_lemma_proofs
                           else "prove it as a `Have` under `global`")
             body = (
-                "You are a formal theorem-proving agent. The goal and the current "
-                "(incomplete) proof are in `./proof.yaml`.\n"
+                "You are a formal theorem-proving agent.\n"
                 + t +
                 "\n"
                 + proof_guidance +
@@ -209,8 +208,7 @@ class StdTask(Task):
             )
         else:
             body = (
-                "You are a formal theorem-proving agent. You have been handed a specific "
-                "goal to prove; it and the current (incomplete) proof are in `./proof.yaml`.\n"
+                "You are a formal theorem-proving agent.\n"
                 + t +
                 "\n"
                 + proof_guidance +
@@ -237,7 +235,7 @@ class StdTask(Task):
                 f"- {session.tool_name(TOOL_SEARCH)}: Search for theorems, constants, types, rules"
                 + (", and saved experiences (proof strategies)" if session.enable_read_memory else "")
                 + "; also help you understand unfamiliar terms\n"
-                f"- {session.tool_name(TOOL_READ)}: Recall proof state from `proof.yaml`. Use only when you have lost track.\n"
+                f"- {session.tool_name(TOOL_READ)}: {config.RECALL_DESCRIPTION}\n"
                 f"- {session.tool_name(TOOL_RECALL_REMOVED)}: Browse deleted proof steps that were archived before removal.\n"
                 + request_line +
                 f"- {session.tool_name(TOOL_REFRESH)}: Reset the conversation and start over (the proof tree is kept). "
@@ -274,39 +272,29 @@ class StdTask(Task):
         if isinstance(role, Role_Worker):
             target = role.target
             if isinstance(target, Have):
-                header = f"Prove the lemma `{target.name}`: {target.statement['english']}\n"  # type: ignore[attr-defined]  — isinstance(target, Have) narrowing is erased by @proof_operation's type[Any] return
+                header = f"Prove the lemma `{target.name}`: {target.statement['english']}"
             else:
                 # The worker's whole target IS its scope, so it has no short id
                 # to name (relativizing to itself is empty) — name it in prose.
-                header = "Prove the following goal.\n"
-            guidance = ""
-            g = []
+                header = "Prove the following goal."
+            parts = [header, session._initial_proof_state.rstrip("\n")]
             sugg = role.suggestions.strip()
             if sugg:
-                g.append(sugg)
+                parts.append("Suggestions:\n" + sugg)
             block = await session._render_useful_lemmas()
             if block:
-                g.append(block)
-            if g:
-                guidance = "\n" + "\n\n".join(g) + "\n\n"
-            if has_system:
-                return (
-                    header + guidance
-                    + "Complete the proof using the MCP proof tools.\n"
-                    "The proof state is in `proof.yaml` — read it to see the goal and current proof."
-                )
-            else:
-                return (
-                    header + guidance
-                    + "The proof state is in `proof.yaml` — read it to see the goal and current proof.\n"
-                    + instructions +
+                parts.append(block)
+            if not has_system:
+                parts.append(
+                    instructions +
                     "If the goal itself looks flawed or unprovable, or you want to "
                     f"give up — report it with `{session.tool_name(TOOL_REPORT)}`."
                 )
+            return "\n\n".join(parts)
         elif has_system:
             return (
-                "Complete the proof using the MCP proof tools.\n"
-                "The proof state is in `proof.yaml` — read it to see the goal and current proof."
+                "Complete the following proof using the proof tools.\n\n"
+                + session._initial_proof_state.rstrip("\n")
             )
         else:
             # No system prompt: fold the major-only lemma hint into the initial
@@ -317,7 +305,8 @@ class StdTask(Task):
                 + self._lemma_guidance(role, session)
             )
             return (
-                "An incomplete proof is provided in `proof.yaml` — read it to see the goal and current proof.\n"
+                "Complete the following proof using the proof tools.\n\n"
+                + session._initial_proof_state.rstrip("\n") + "\n\n"
                 + instructions + planner_hint +
                 "A proof goal can be buggy and thus unprovable — "
                 f"call `{session.tool_name(TOOL_REPORT)}` with your analysis if you believe so."

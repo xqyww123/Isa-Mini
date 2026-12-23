@@ -120,12 +120,19 @@ def _flatten_edit_schema_deepseek(raw: dict) -> dict:
       - ``const`` (string) -> single-value ``enum`` (strict has no string const);
       - drop the schema keywords ``minItems``/``maxItems``/``default``
         (unsupported by strict); a field so named is kept;
-      - all object fields ``required`` + ``additionalProperties:false`` WITHOUT
-        nullify (the model sends empty values; parser treats empty == absent).
+      - all object fields ``required`` + ``additionalProperties:false``, with
+        explicit null alternatives for optional thoughts and auto-picked rules.
     """
     import copy
     raw = copy.deepcopy(raw)
     defs = raw.pop("$defs", {})
+    # A strict operation must list every property. Preserve optional thoughts
+    # without making any other operation or plugin fields nullable.
+    for ref in defs.get("Operation", {}).get("anyOf", []):
+        op = defs[ref["$ref"].split("/")[-1]]
+        props = op["properties"]
+        if "thought" in props and "thought" not in op.get("required", []):
+            props["thought"] = {"anyOf": [props["thought"], {"type": "null"}]}
     # Strict mode requires every field. Use null to request auto-pick when
     # the public schema expresses it by omitting the rule.
     for operation in ("CaseSplit", "Induction"):
@@ -923,13 +930,18 @@ class OpenAIResponsesProvider(OpenAIBase):
             f"Background response {response_id} finished with status '{resp.status}'")
 
     def format_tools(self, tool_info: dict[str, dict[str, Any]]) -> list[dict]:
-        strict = self._strict_tools
-        return [{"type": "function",
-                 "name": name,
-                 "description": info["description"],
-                 "parameters": self._strict_schema(name, info["schema"]) if strict else info["schema"],
-                 **({"strict": True} if strict else {}),
-                 } for name, info in tool_info.items()]
+        tools = []
+        for name, info in tool_info.items():
+            strict = self._strict_for_tool(name)
+            tools.append({
+                "type": "function",
+                "name": name,
+                "description": info["description"],
+                "parameters": self._strict_schema(name, info["schema"]) if strict else info["schema"],
+                # Omitting this lets Responses make optional arguments required.
+                "strict": strict,
+            })
+        return tools
 
     def format_assistant_msg(self, response: ProviderResponse) -> AssistantMsg:
         return AssistantMsg(response=response, native=self._last_output_items)
@@ -949,6 +961,10 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
     SEND_MAX_OUTPUT_TOKENS    = False   # probe-4: 400 "Unsupported parameter"
     BACKGROUND_FALLBACK       = False   # probe-5: 400 (backend requires stream=true)
     FAIL_FAST_NON_TRANSIENT   = True    # proxy down / 401 -> LMUnreachable -> ResourceUnavailable
+
+    def _strict_for_tool(self, name: str) -> bool:
+        # Keep recursive proofs and the mutually exclusive edit forms intact.
+        return False
 
     def _supports_allowed_tools_choice(self) -> bool:
         # The allowed_tools object `tool_choice` form is untested on this backend;
@@ -1305,7 +1321,7 @@ class DeepSeekProvider(OpenAIChatProvider):
 
     def _strict_schema(self, name: str, schema: dict) -> dict:
         if name == "edit":
-            # This provider requires every field and has no nullable fallback.
+            # Avoid dummy fields for the mutually exclusive edit envelopes.
             # A singleton list represents one edit without dummy arguments.
             if "edits" in schema["properties"]:
                 schema = {**schema, "properties": {"edits": schema["properties"]["edits"]},
