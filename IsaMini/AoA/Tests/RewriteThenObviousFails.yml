@@ -39,7 +39,7 @@ Unfinished Proof! Call command `edit` with action `fill` and target step `2` to 
 pending proof goal:
   P y
 Obvious step 2: status=failure, is_error=True
-  reason: Automatic proof fails. The goal is non-trivial and a step-by-step proof is required.
+  reason: Automatic proof fails. Try Obvious once more with different facts or provide a step-by-step proof.
 
 --------------------------------------------------
 After failed Obvious (bug point)

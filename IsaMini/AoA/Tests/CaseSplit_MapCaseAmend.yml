@@ -57,7 +57,7 @@ proof:
         proof:
           - step id: 1.True.1
             operation: Obvious
-            Error: Automatic proof fails. The goal is non-trivial and a step-by-step proof is required.
+            Error: Automatic proof fails. Try Obvious once more with different facts or provide a step-by-step proof.
         Unfinished Proof! Call command `edit` with action `fill` and target step `1.True.1` to replace it with a proof.
         pending proof goal:
           P True
@@ -68,7 +68,7 @@ proof:
         proof:
           - step id: 1.False.1
             operation: Obvious
-            Error: Automatic proof fails. The goal is non-trivial and a step-by-step proof is required.
+            Error: Automatic proof fails. Try Obvious once more with different facts or provide a step-by-step proof.
         Unfinished Proof! Call command `edit` with action `fill` and target step `1.False.1` to replace it with a proof.
         pending proof goal:
           P False

@@ -42,7 +42,7 @@ Outline:
       Error: |
         Automatic proof fails on the subgoal:
           False
-        The goal is non-trivial and a step-by-step proof is required.
+        Try Obvious once more with different facts or provide a step-by-step proof.
     Unfinished Proof. Call command `edit` with action `fill` and target step `1.1`
     goal: (1 :: int) = (2 :: int)
   Unfinished Proof. Fill step `2`

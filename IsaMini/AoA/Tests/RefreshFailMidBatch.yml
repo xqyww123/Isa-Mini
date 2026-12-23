@@ -29,7 +29,7 @@ proof:
         Error: |
           Automatic proof fails on the subgoal:
             False
-          The goal is non-trivial and a step-by-step proof is required.
+          Try Obvious once more with different facts or provide a step-by-step proof.
     Unfinished Proof! Call command `edit` with action `fill` and target step `1.1` to replace it with a proof.
     pending proof goal:
       (0 :: int) = (1 :: int)

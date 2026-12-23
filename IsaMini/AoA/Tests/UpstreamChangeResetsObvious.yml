@@ -68,7 +68,7 @@ proof:
     pending proof goal:
       False
 Unfinished Proof! Call command `edit` with action `fill` and target step `3` to provide the proof.
-Single-op Obvious failure reverted; _is_trivial kept at False
+Single-op Obvious failure reverted; one failed search retained
 --------------------------------------------------
 After step 2.1 (Obvious fails on False, reverted)
 --------------------------------------------------
@@ -104,7 +104,7 @@ proof:
       False
 Unfinished Proof! Call command `edit` with action `fill` and target step `3` to provide the proof.
 Obvious retry blocked by GoalIsNontrivial
-After amend: step2._is_trivial correctly reset to None
+After amend: failed searches cleared
 --------------------------------------------------
 After amending step 1
 --------------------------------------------------
@@ -174,7 +174,7 @@ proof:
     pending proof goal:
       False
 Unfinished Proof! Call command `edit` with action `fill` and target step `3` to provide the proof.
-After insert_before: step2._is_trivial correctly reset to None
+After insert_before: failed searches cleared
 --------------------------------------------------
 After inserting before step 2
 --------------------------------------------------

@@ -69,7 +69,7 @@ proof:
                             Error: |
                               Automatic proof fails on the subgoal:
                                 False
-                              The goal is non-trivial and a step-by-step proof is required.
+                              Try Obvious once more with different facts or provide a step-by-step proof.
                             This goal is deep. Consider calling `subagent` with step 1.1.1.1.1.1
                         Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1.1.1.1` to replace it with a proof.
                         pending proof goal:
@@ -142,7 +142,7 @@ proof:
                         Error: |
                           Automatic proof fails on the subgoal:
                             False
-                          The goal is non-trivial and a step-by-step proof is required.
+                          Try Obvious once more with different facts or provide a step-by-step proof.
                         This goal is deep. Consider calling `subagent` with step 1.1.1.1.1
                     Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1.1.1` to replace it with a proof.
                     pending proof goal:
@@ -206,7 +206,7 @@ proof:
                     Error: |
                       Automatic proof fails on the subgoal:
                         False
-                      The goal is non-trivial and a step-by-step proof is required.
+                      Try Obvious once more with different facts or provide a step-by-step proof.
                 Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1.1` to replace it with a proof.
                 pending proof goal:
                   x = x + (1 :: int)
@@ -258,7 +258,7 @@ proof:
                 Error: |
                   Automatic proof fails on the subgoal:
                     False
-                  The goal is non-trivial and a step-by-step proof is required.
+                  Try Obvious once more with different facts or provide a step-by-step proof.
             Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1` to replace it with a proof.
             pending proof goal:
               x = x + (1 :: int)
@@ -332,7 +332,7 @@ proof:
                             Error: |
                               Automatic proof fails on the subgoal:
                                 False
-                              The goal is non-trivial and a step-by-step proof is required.
+                              Try Obvious once more with different facts or provide a step-by-step proof.
                             This goal is deep. Consider calling `subagent` with step 1.1.1.1.1.1
                         Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1.1.1.1` to replace it with a proof.
                         pending proof goal:
@@ -366,7 +366,7 @@ step 1: Have h1
               Error: |
                 Automatic proof fails on the subgoal:
                   False
-                The goal is non-trivial and a step-by-step proof is required.
+                Try Obvious once more with different facts or provide a step-by-step proof.
               This goal is deep. Consider calling `subagent` with step 1.1.1.1.1.1
             Unfinished Proof. Call command `edit` with action `fill` and target step `1.1.1.1.1.1.1`
             goal: x = x + (1 :: int)
@@ -443,7 +443,7 @@ proof:
                             Error: |
                               Automatic proof fails on the subgoal:
                                 False
-                              The goal is non-trivial and a step-by-step proof is required.
+                              Try Obvious once more with different facts or provide a step-by-step proof.
                         Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1.1.1.1` to replace it with a proof.
                         pending proof goal:
                           x = x + (1 :: int)
@@ -524,7 +524,7 @@ proof:
                             Error: |
                               Automatic proof fails on the subgoal:
                                 False
-                              The goal is non-trivial and a step-by-step proof is required.
+                              Try Obvious once more with different facts or provide a step-by-step proof.
                             This goal is deep. Consider calling `subagent` with step 1.1.1.1.1.1
                         Unfinished Proof! Call command `edit` with action `fill` and target step `1.1.1.1.1.1.1` to replace it with a proof.
                         pending proof goal:

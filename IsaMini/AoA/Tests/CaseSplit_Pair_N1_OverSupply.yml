@@ -53,7 +53,7 @@ proof:
       - The case `beta` is not found in the resulting cases of the case-split and is thus dropped.
   - step id: 2
     operation: Obvious
-    Error: Automatic proof fails. The goal is non-trivial and a step-by-step proof is required.
+    Error: Automatic proof fails. Try Obvious once more with different facts or provide a step-by-step proof.
 Unfinished Proof! Call command `edit` with action `fill` and target step `2` to replace it with a proof.
 pending proof goal:
   P (a, b)

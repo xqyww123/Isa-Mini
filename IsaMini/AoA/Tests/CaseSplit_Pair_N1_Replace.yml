@@ -72,7 +72,7 @@ proof:
       - Pair.prem0: p = (a, b)
   - step id: 1
     operation: Obvious
-    Error: Automatic proof fails. The goal is non-trivial and a step-by-step proof is required.
+    Error: Automatic proof fails. Try Obvious once more with different facts or provide a step-by-step proof.
 notice:
   - Due to changes in the proof structure, previous proof step step 1 has been discarded
 Unfinished Proof! Call command `edit` with action `fill` and target step `1` to replace it with a proof.
