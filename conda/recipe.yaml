@@ -266,19 +266,19 @@ requirements:
     # which first ship in 0.3.3.  Superseded floor, for the record: >=0.3.2 was for
     # Phi_Sledgehammer_Solver.with_concept_cache, which Agent/agent.ML calls.
     - auto-sledgehammer >=0.3.3,<0.4.0
-    # ROOT:9  Minilang_AoA sessions; also a pyproject dependency.  >=0.7.0: AoA's
-    # write_memory goes through the embedding library's write_experience, which reads
-    # the pair that the callback Experience.constituents answers from 0.7.0.
-    # Superseded floor, for the record: >=0.5.1 was for IsaTerm in Isabelle_RPC_Host,
-    # which IsaMini/AoA/model.py imports.
-    - isabelle-rpc >=0.7.0
-    # ROOT:10  ditto; also a pyproject dependency.  >=0.7.0: AoA calls
-    # experience_store.write_experience and passes lookup its experience_category, both
-    # first in embedding 0.7.0 (the pyproject floor, same reason).  Superseded floors,
-    # for the record: >=0.5.0 was for Record.from_collection, which
-    # apply_live_name_if_member reads; >=0.3.0 was for snapshot_sync (the layered
-    # semantic DB), which 0.6.0's AoA imports.
-    - isabelle-semantic-embedding >=0.7.0
+    # ROOT:9  Minilang_AoA sessions; also a pyproject dependency.  >=0.8.0:
+    # agent_server.ML registers the callbacks of declared experiences
+    # (Context_Callbacks.make_declared_*_callback), first in 0.8.0.  Superseded floors,
+    # for the record: >=0.7.0 was for the pair that the callback Experience.constituents
+    # answers; >=0.5.1 for IsaTerm in Isabelle_RPC_Host, which IsaMini/AoA/model.py imports.
+    - isabelle-rpc >=0.8.0
+    # ROOT:10  ditto; also a pyproject dependency.  >=0.9.0: _render_dup_rejection reads
+    # the record field `declared`, first in embedding 0.9.0 (the pyproject floor, same
+    # reason).  Superseded floors, for the record: >=0.7.0 was for
+    # experience_store.write_experience and lookup's experience_category; >=0.5.0 for
+    # Record.from_collection, which apply_live_name_if_member reads; >=0.3.0 for
+    # snapshot_sync (the layered semantic DB), which 0.6.0's AoA imports.
+    - isabelle-semantic-embedding >=0.9.0
     # model.py validates a plugin's schema with jsonschema.Draft202012Validator, first
     # shipped in 4.0.0; also a pyproject dependency.
     - jsonschema >=4.0.0

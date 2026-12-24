@@ -561,6 +561,41 @@ async def _test_write_memory_gate(root: Root, file: MyIO):
     session.enable_write_memory = True
 
 
+@model_test("DeclaredExperience", "Test_DeclaredExperience.thy", 13, isolated_db=True)
+async def _test_declared_experience(root: Root, file: MyIO):
+    """A proof experience that the fixture declares with `proof_experience`
+    (Semantic_Embedding's ai-artifacts/DECLARED_EXPERIENCE_PLAN.md): a
+    `kinds=["experience"]` query finds it; a write overlapping it is refused,
+    the refusal marking it as declared and offering no overwriting; the write
+    again under the refused name is saved."""
+    from .mcp_http_server import _write_memory_tool_logic
+    from .retrieval import _semantic_search_direct
+    session = root.session
+
+    print_header("query kinds=[experience]", file)
+    qr = await _semantic_search_direct(session, [{
+        "kinds": ["experience"],
+        "description": "how to prove that a function has a given derivative",
+        "term_patterns": ["DERIV ?g ?a :> ?v"],
+    }], None)
+    file.write(f"{qr}\n")
+
+    write = {
+        "name": "deriv_strategy",
+        "goal_patterns": ["DERIV ?f ?x :> ?D"],
+        "goal_description": "Establishing the derivative of a function.",
+        "experience": "Use `Obvious with facts derivative_eq_intros`; it also "
+                      "discharges a pre-simplified derivative value.",
+    }
+    for header in ("write_memory overlapping the declared experience",
+                   "write_memory again under the refused name"):
+        print_header(header, file)
+        wr, werr = await _write_memory_tool_logic(session, write)
+        file.write(f"is_error={werr}\n{wr}\n")
+
+    await _cleanup_created_memories(session)
+
+
 @model_test("ReadMemoryGate", "Test_ReadMemoryGate.thy", 8, isolated_db=True)
 async def _test_read_memory_gate(root: Root, file: MyIO):
     """[AoA_enable_read_memory gate] When enabled, the `query` schema offers the

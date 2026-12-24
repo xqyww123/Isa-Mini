@@ -22,6 +22,9 @@ a constant or fact hint is a message an operation reports, a goal hint is
 part of the goal a state carries. All three are rendered as a `notice:`
 block shown once per session and again after compaction; a goal hint's
 block sits at the end of the footer that asks the agent to prove its goal.
+A text that the agent should find when it searches, rather than be shown at
+every matching goal, is a declared proof experience
+(`EXPERIENCE_MEMORY.md` §7.5).
 
 Running example throughout:
 
@@ -96,7 +99,13 @@ and the form `Pattern.first_order_match` requires.
 
 **Checked at declaration.** Three checks, each on one pattern; a failure
 quotes the offending pattern as the author wrote it, after its clause's
-keyword.
+keyword. They run where the pattern is read: once, at the first application
+of the declaration. A re-application (an interpretation of the locale the
+declaration is in, an included bundle) takes the term as the morphism left
+it and checks nothing, so it cannot fail on what the morphism made of a
+valid pattern: a parameter mapped to `(∧)` or to a variable not fixed in
+the target, a type instantiated to `bool`. Such an instance is stored; one
+headed by a fully applied connective matches no position (§2.2).
 - A whole_prop pattern's type must match `bool`: `Sign.typ_match` against
   `HOLogic.boolT`, which admits `bool` itself and a type variable whose
   sort `bool` belongs to, and refuses `?'a::gcd` (no `gcd` instance of
@@ -134,7 +143,9 @@ keyword.
   goal variable is related to the declaration, and a misspelled or
   unimported constant name is read as such a variable; either would be
   registered and never fire. Locale parameters and variables introduced by
-  `fix` pass.
+  `fix` pass. This check and its text are Isabelle_RPC's
+  `Experience.check_pattern_frees`, which the declared experiences'
+  attribute `proof_experience` shares.
 
 The texts, approved 2026-10-10 (the keyword re-spelled with them):
 
@@ -162,10 +173,10 @@ theory — TAT's `Define` job, which declares the hint of one AoA call on
 the goal's proof context, its text carrying the function's equations. The
 two lists hold the patterns of the two clauses as text; each is read in
 pattern mode in the context, beta-eta contracted and checked exactly as
-the attribute reads and checks it (`goal_hint_declaration`, the one body
-of both), the check messages quoting the text given; the serial is
-allocated at the call, so one call is one hint. The attribute is this
-entry behind the parser.
+the attribute reads and checks it (`read_pattern`, shared by both), the
+check messages quoting the text given; the serial is allocated at the
+call, so one call is one hint (`goal_hint_declaration`, the one body of
+both).
 
 **Renamed attributes.** The four existing attributes take the same prefix:
 `agent_notice_constant` → `aoa_notice_constant`,

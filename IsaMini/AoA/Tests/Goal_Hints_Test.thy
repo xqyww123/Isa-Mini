@@ -4,9 +4,10 @@ begin
 
 text \<open>
   Goal hints (docs/GOAL_HINTS.md, section 7): the matching walk and the
-  declaration checks. No goal hint is declared at top level: each case builds
-  exactly the context it names by applying the attribute from source text with
-  \<open>declared\<close>, and calls \<open>Agent_Hint.goal_hints\<close> on a term read in that context.
+  declaration checks. Cases 1 to 12 declare no goal hint at top level: each
+  builds exactly the context it names by applying the attribute from source text
+  with \<open>declared\<close>, and calls \<open>Agent_Hint.goal_hints\<close> on a term read in that
+  context. Case 13 declares in locales and interprets them, after them.
 \<close>
 
 ML \<open>
@@ -207,6 +208,43 @@ val _ = fails_with ("Goal hint whole_prop \"a dvd b\": a is neither a constant n
                     "write _ or ?a for an open position, or import the theory that defines it")
           (fn () => added ctxt0 {text = "t", whole_prop = ["a dvd b"], subterm = []})
 val _ = (added ctxt {text = "t", whole_prop = ["a dvd b"], subterm = []}; ())
+
+end
+\<close>
+
+text \<open>
+  13: a declaration in a locale is checked where its pattern is read, in the
+  locale; an interpretation takes the term as the morphism left it, unchecked,
+  and its target matches it. The checks would refuse each instance below: its
+  head becomes a connective (\<open>(\<and>)\<close>; \<open>=\<close> at \<open>bool\<close>, which is \<open>\<longleftrightarrow>\<close>), or the
+  parameter a variable not fixed here (\<open>h\<close>).
+\<close>
+
+locale goal_hint_bin = fixes bin :: "'a \<Rightarrow> 'a \<Rightarrow> 'a"
+begin
+declare [[aoa_notice_goal \<open>bin\<close> subterm \<open>bin _ _\<close>]]
+end
+
+locale goal_hint_fun = fixes g :: "'a \<Rightarrow> 'a"
+begin
+declare [[aoa_notice_goal \<open>g eq\<close> whole_prop \<open>g _ = _\<close>]]
+end
+
+interpretation goal_hint_plus: goal_hint_bin "(+) :: nat \<Rightarrow> nat \<Rightarrow> nat" .
+interpretation goal_hint_conj: goal_hint_bin "(\<and>)" .
+interpretation goal_hint_not: goal_hint_fun Not .
+interpretation goal_hint_free: goal_hint_bin h .
+
+ML \<open>
+local
+open User_Operation_Test
+fun expect what s texts =
+  let val actual = map #text (Agent_Hint.goal_hints \<^context> (Syntax.read_prop \<^context> s))
+   in assert (what ^ ": " ^ s ^ " gave " ^ commas_quote actual) (actual = texts) end
+in
+val _ = expect "the instance at (+)" "gcd (a + b) c = (1::nat)" ["bin"]
+val _ = expect "an instance headed by a connective fires nowhere" "c \<and> d" []
+val _ = expect "an equation at bool is a bi-implication" "(\<not> c) = d" []
 
 val _ = writeln "ALL PASS: Goal_Hints_Test"
 end

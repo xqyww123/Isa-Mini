@@ -1,0 +1,26 @@
+--------------------------------------------------
+query kinds=[experience]
+--------------------------------------------------
+- experience `derivative_by_intros`:
+  When to use: Establishing the derivative of a function.
+  Experience: Use `Obvious with facts derivative_eq_intros` for derivative goals; it also discharges a pre-simplified derivative value.
+1 entities match the filters — 1 new, 0 shown earlier are not shown again.
+--------------------------------------------------
+write_memory overlapping the declared experience
+--------------------------------------------------
+is_error=False
+**The memory was NOT written.** 1 existing experience may overlap with yours (semantic relevance > 0.7):
+
+- experience `derivative_by_intros` (declared in a theory; it cannot be overwritten):
+    - When to use: Establishing the derivative of a function.
+    - Goal patterns:
+        - DERIV ?f ?x :> ?D
+    - Experience: Use `Obvious with facts derivative_eq_intros` for derivative goals; it also discharges a pre-simplified derivative value.
+
+- If you are confident yours is genuinely **new** (not covered above), call `write_memory` again with the same name (`deriv_strategy`) to save it.
+- Otherwise, don't save this one.
+--------------------------------------------------
+write_memory again under the refused name
+--------------------------------------------------
+is_error=False
+Saved experience `deriv_strategy`.

@@ -236,6 +236,25 @@ one line, or a `|` block scalar indented one level when multi-paragraph):
 ```
 `goal_patterns` are not shown. Labels: "When to use:" / "Experience:".
 
+### 7.5 Declared experiences
+A theory can declare a proof experience with Isabelle_RPC's attribute
+`proof_experience` (`Tools/experience.ML`; design: Semantic_Embedding's
+`ai-artifacts/DECLARED_EXPERIENCE_PLAN.md`):
+```isabelle
+declare [[proof_experience derivative_by_intros
+  when_to_use ‹Establishing the derivative of a function.›
+  goal_patterns "DERIV ?f ?x :> ?D"
+  experience ‹Use `Obvious with facts derivative_eq_intros` for derivative goals; it also discharges a pre-simplified derivative value.›]]
+```
+A query of the kind `experience` finds it wherever the declaration is in the
+proof's context, ranked with the agent-written experiences and rendered as they
+are (§7.4). The engine stores its record the first time a search or a write meets
+it, never in the inverted index (§3.2), through three callbacks that
+`agent_server.ML` registers: `Experience.declared_digest`,
+`Experience.declared_keys` and `Experience.declared_records`. A declared
+experience is found by a search; to show a text whenever a goal matches a pattern,
+use a goal hint (`aoa_notice_goal`, GOAL_HINTS.md).
+
 ---
 
 ## 8. Embedding
@@ -330,8 +349,18 @@ still stored:
 2. `n` is the name the pending refusal refused → the agent confirms it is new:
    store it unchecked, "Saved".
 3. Otherwise the duplicate check: the five nearest experiences of the category
-   `proof`, other than the new key, above cosine 0.7. An overlap refuses the write (the T3 text, its first line's
+   `proof`, agent-written or declared in the proof's context (§7.5), other than
+   the new key, above cosine 0.7. An overlap refuses the write (the T3 text, its first line's
    number computed) and becomes the pending refusal; none → "Saved".
+
+A declared experience is never a target. The refusal shows it with the first line
+``- experience `⟨name⟩` (declared in a theory; it cannot be overwritten):``, and its
+line offering overwriting names only what can be overwritten: with declared and
+other experiences shown it reads "- If one of the above that can be overwritten
+**is** the right memory but is not comprehensive enough, call `write_memory` again
+using **that memory's exact `name`** to overwrite and improve it."; with declared
+ones only it is left out. In the refusal, a text of more than one line is printed
+under its label, every line one level deeper.
 
 Storing clears the pending refusal. A name another run created, or one this run
 created that another run has replaced since, is checked, never silently replaced.
@@ -438,6 +467,11 @@ Safe: experience records always carry `theory_constituents` (no false
   against a live REPL with real embedding, checking the render; cleans up the
   written record so the shared DB stays empty and re-runs are deterministic.
   Passes.
+- **Declared experience** — `@model_test("DeclaredExperience")`
+  (`Tests/Test_DeclaredExperience.thy`, golden `Tests/DeclaredExperience.yml`):
+  the fixture declares a proof experience (§7.5); a `kinds=["experience"]` query
+  finds it, a `write_memory` overlapping it is refused with the declared line and
+  no overwriting line, and the write again under the refused name is saved.
 
 ---
 

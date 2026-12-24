@@ -2319,13 +2319,25 @@ def _tool_schemas_for(session: Session) -> dict[str, dict[str, Any]]:
 
 # --- write_memory -------------------------------------------------------------
 
+def _refusal_field(label: str, text: str) -> list[str]:
+    """A field of an experience in a refusal: a one-line text after its label,
+    a longer one under it, one level deeper."""
+    lines = text.strip().split("\n")
+    if len(lines) == 1:
+        return [f"    - {label}: {lines[0]}"]
+    return [f"    - {label}:", *(f"        {line}".rstrip() for line in lines)]
+
+
 def _render_dup_rejection(session: Session, name: str,
                           matches: 'list[tuple[bytes, Any]]') -> str:
     """[T3] The dedup rejection message: the overlapping experiences plus the
-    three next-step options. Agent-facing wording is fixed (approved)."""
+    next-step options; the overwriting option names only what can be
+    overwritten, which a declared experience cannot. Agent-facing wording is
+    fixed (approved)."""
     from Isabelle_Semantic_Embedding.experience_store import DUPLICATE_THRESHOLD
     wm = session.tool_name(TOOL_WRITE_MEMORY)
     n = len(matches)
+    declared = sum(bool(rec.declared) for _uk, rec in matches)
     lines = [
         f"**The memory was NOT written.** {n} existing "
         f"{'experience' if n == 1 else 'experiences'} may overlap "
@@ -2333,24 +2345,30 @@ def _render_dup_rejection(session: Session, name: str,
         "",
     ]
     for _uk, rec in matches:
-        lines.append(f"- experience `{rec.name}`:")
+        if rec.declared:
+            lines.append(f"- experience `{rec.name}` (declared in a theory; it cannot be overwritten):")
+        else:
+            lines.append(f"- experience `{rec.name}`:")
         if rec.interpretation:
-            lines.append(f"    - When to use: {rec.interpretation}")
+            lines += _refusal_field("When to use", rec.interpretation)
         if rec.goal_patterns:
             # goal_patterns are stored in ASCII (\<notin> ...); render Unicode.
             lines.append("    - Goal patterns:")
             lines += [f"        - {pretty_unicode(p)}" for p in rec.goal_patterns]
         if rec.experience:
-            lines.append(f"    - Experience: {rec.experience}")
+            lines += _refusal_field("Experience", rec.experience)
         lines.append("")
-    lines += [
-        f"- If you are confident yours is genuinely **new** (not covered above), "
-        f"call `{wm}` again with the same name (`{name}`) to save it.",
-        f"- If one of the above **is** the right memory but is not comprehensive "
-        f"enough, call `{wm}` again using **that memory's exact `name`** to "
-        f"overwrite and improve it.",
-        "- Otherwise, don't save this one.",
-    ]
+    lines.append(f"- If you are confident yours is genuinely **new** (not covered above), "
+                 f"call `{wm}` again with the same name (`{name}`) to save it.")
+    if declared == 0:
+        lines.append(f"- If one of the above **is** the right memory but is not comprehensive "
+                     f"enough, call `{wm}` again using **that memory's exact `name`** to "
+                     f"overwrite and improve it.")
+    elif declared < n:
+        lines.append(f"- If one of the above that can be overwritten **is** the right memory but "
+                     f"is not comprehensive enough, call `{wm}` again using **that memory's "
+                     f"exact `name`** to overwrite and improve it.")
+    lines.append("- Otherwise, don't save this one.")
     return "\n".join(lines)
 
 

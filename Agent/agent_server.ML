@@ -2221,6 +2221,9 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
           Context_Callbacks.make_theory_long_name_callback au,
           Context_Callbacks.make_experience_constituents_callback au,
           Context_Callbacks.make_experiences_callback au,
+          Context_Callbacks.make_declared_digest_callback au,
+          Context_Callbacks.make_declared_keys_callback au,
+          Context_Callbacks.make_declared_records_callback au,
           Context_Callbacks.make_loaded_theory_hashes_callback au,
           Semantic_Store.make_interpret_theory_callback au
         ]

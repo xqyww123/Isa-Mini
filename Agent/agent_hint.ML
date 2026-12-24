@@ -376,93 +376,89 @@ fun exempt_from_auto_intro ctxt goal =
      declare [[aoa_no_auto_intro clause ...]]
      clause   ::= whole_prop patterns | subterm patterns
      patterns ::= "pattern" (and "pattern")*
-   A pattern is read in pattern mode in the declaring context and stored
-   beta-eta contracted; the three checks run on that term. *)
+   A pattern is read in pattern mode in the declaring context, beta-eta
+   contracted, and checked where it is read: once, at the first application.
+   A re-application (an interpretation, a bundle) takes the term as the
+   morphism left it, unchecked. *)
 
-fun add_pattern hint (kind, (_, pat)) = Goal_Hint_Patterns.add kind (pat, hint)
+fun add_pattern hint (kind, pat) = Goal_Hint_Patterns.add kind (pat, hint)
 
-fun add_exemption (kind, (_, pat)) = Exemption_Patterns.add kind pat
+fun add_exemption (kind, pat) = Exemption_Patterns.add kind pat
 
-(* The checks, on the pattern as stored, quoting it as the author wrote it
-   after `declaration`, the name of what is declared in the message. *)
-fun check_pattern declaration ctxt (kind, (src, pat)) =
+(* The checks, quoting the pattern as the author wrote it (`src`) after
+   `declaration`, the name of what is declared in the message. *)
+fun check_pattern declaration ctxt kind src pat =
   let
-    val what = declaration ^ " " ^ Goal_Positions.kind_name kind ^ " " ^ quote src ^ ": "
+    val what = declaration ^ " " ^ Goal_Positions.kind_name kind ^ " " ^ quote src
     val T = fastype_of pat
     val _ =
       kind = Goal_Positions.Whole_Prop
       andalso not (can (Sign.typ_match (Proof_Context.theory_of ctxt) (T, HOLogic.boolT)) Vartab.empty)
-      andalso error (what ^ "its type is " ^
+      andalso error (what ^ ": its type is " ^
                      Syntax.string_of_typ (Config.put show_sorts true ctxt) T ^ ", not bool")
     val _ =
       (case Goal_Positions.connective_symbol (Term.head_of pat) of
-         SOME symbol => error (what ^ "it contains the connective " ^ symbol)
+         SOME symbol => error (what ^ ": it contains the connective " ^ symbol)
        | NONE => ())
-    val _ =
-      (case rev (Variable.add_frees ctxt pat []) of
-         [] => ()
-       | (x, _) :: _ =>
-           error (what ^ x ^ " is neither a constant nor fixed here; write _ or ?" ^ x ^
-                  " for an open position, or import the theory that defines it"))
-  in () end
+  in Experience.check_pattern_frees ctxt what pat end
+
+(*the pattern `s` read and checked in ctxt; `src` is the text for the messages*)
+fun read_pattern declaration ctxt kind src s =
+  let val pat = Envir.beta_eta_contract (Proof_Context.read_term_pattern ctxt s)
+  in (check_pattern declaration ctxt kind src pat; pat) end
 
 (* the token keeps the text the author wrote: a term read in pattern mode
    cannot be printed back faithfully *)
-val pattern =
-  Scan.lift (Scan.ahead Parse.embedded) -- Args.term_pattern >> apsnd Envir.beta_eta_contract
+fun pattern declaration kind =
+  Scan.lift (Scan.ahead Parse.embedded) :|-- (fn src =>
+    Scan.peek (fn context =>
+      Args.named_term (read_pattern declaration (Context.proof_of context) kind src)))
+  >> Envir.beta_eta_contract
 
-val patterns = Parse.and_list1' pattern
+fun clause declaration kind =
+  Scan.lift (Args.$$$ (Goal_Positions.kind_name kind)) |--
+    Parse.!!!! (Parse.and_list1' (pattern declaration kind)) >> map (pair kind)
 
-fun clause kind =
-  Scan.lift (Args.$$$ (Goal_Positions.kind_name kind)) |-- Parse.!!!! patterns >> map (pair kind)
+fun clauses declaration =
+  Scan.repeat1 (clause declaration Goal_Positions.Whole_Prop ||
+                clause declaration Goal_Positions.Subterm)
 
-val clauses = Scan.repeat1 (clause Goal_Positions.Whole_Prop || clause Goal_Positions.Subterm)
-
-(* The checks, then the one hint over its patterns as a declaration. The serial
-   is allocated here, once: a declaration is one hint however many patterns it
-   carries and however many facts the attribute is applied to. *)
-fun goal_hint_declaration ctxt text patterns =
-  let
-    val _ = List.app (check_pattern "Goal hint" ctxt) patterns
-    val hint = {serial = serial (), text = text}
+(* The one hint over its patterns as a declaration. The serial is allocated
+   here, once: a declaration is one hint however many patterns it carries and
+   however many facts the attribute is applied to. *)
+fun goal_hint_declaration text patterns =
+  let val hint = {serial = serial (), text = text}
   in fold (add_pattern hint) patterns end
 
-(*the checks, then the exemptions as a declaration*)
-fun auto_intro_exemption_declaration ctxt patterns =
-  let val _ = List.app (check_pattern "Auto-Intro exemption" ctxt) patterns
-  in fold add_exemption patterns end
+(*the exemptions as a declaration*)
+fun auto_intro_exemption_declaration patterns = fold add_exemption patterns
 
-(* The patterns of the two clauses given as text, read as the attributes read
-   them, with the context they are read in. *)
-fun read_patterns context {whole_prop, subterm} =
+(* The patterns of the two clauses given as text, read and checked as the
+   attributes read and check them. *)
+fun read_patterns declaration context {whole_prop, subterm} =
   let
     val ctxt = Context.proof_of context
-    fun read kind src =
-      (kind, (src, Envir.beta_eta_contract (Proof_Context.read_term_pattern ctxt src)))
-  in
-    (ctxt,
-     map (read Goal_Positions.Whole_Prop) whole_prop @ map (read Goal_Positions.Subterm) subterm)
-  end
+    fun read kind src = (kind, read_pattern declaration ctxt kind src src)
+  in map (read Goal_Positions.Whole_Prop) whole_prop @ map (read Goal_Positions.Subterm) subterm end
 
 fun add_goal_hint {text, whole_prop, subterm} context =
-  let val (ctxt, patterns) = read_patterns context {whole_prop = whole_prop, subterm = subterm}
-  in goal_hint_declaration ctxt text patterns context end
+  goal_hint_declaration text
+    (read_patterns "Goal hint" context {whole_prop = whole_prop, subterm = subterm}) context
 
 fun add_auto_intro_exemption clauses context =
-  let val (ctxt, patterns) = read_patterns context clauses
-  in auto_intro_exemption_declaration ctxt patterns context end
+  auto_intro_exemption_declaration (read_patterns "Auto-Intro exemption" context clauses) context
 
 val _ =
   Theory.setup
    (Attrib.setup \<^binding>\<open>aoa_notice_goal\<close>
-      (Args.context -- Scan.lift Parse.embedded -- clauses >>
-        (fn ((ctxt, text), clauses) =>
-          Thm.declaration_attribute (K (goal_hint_declaration ctxt text (flat clauses)))))
+      (Scan.lift Parse.embedded -- clauses "Goal hint" >>
+        (fn (text, clauses) =>
+          Thm.declaration_attribute (K (goal_hint_declaration text (flat clauses)))))
       "register an AoA notice shown when a goal's conclusion matches a pattern" #>
     Attrib.setup \<^binding>\<open>aoa_no_auto_intro\<close>
-      (Args.context -- clauses >>
-        (fn (ctxt, clauses) =>
-          Thm.declaration_attribute (K (auto_intro_exemption_declaration ctxt (flat clauses)))))
+      (clauses "Auto-Intro exemption" >>
+        (fn clauses =>
+          Thm.declaration_attribute (K (auto_intro_exemption_declaration (flat clauses)))))
       "exempt the goals matching a pattern from AoA's automatic Intro")
 
 end

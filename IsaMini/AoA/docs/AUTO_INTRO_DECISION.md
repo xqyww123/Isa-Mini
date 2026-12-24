@@ -298,9 +298,10 @@ changes nothing.
 : Context.generic -> Context.generic` declares exemptions from ML, for a
 caller holding a context as an ML value. The two lists hold the patterns of
 the two clauses as text; each is read, contracted and checked exactly as the
-attribute reads and checks it (`auto_intro_exemption_declaration`, the one
-body of both, with `read_patterns` shared with `add_goal_hint`). The
-attribute is this entry behind the parser.
+attribute reads and checks it (`read_pattern`, shared by both and by the goal
+hints, through `read_patterns` shared with `add_goal_hint`). As for goal
+hints (GOAL_HINTS.md §1), a pattern is checked where it is read, once; a
+re-application such as an interpretation is not checked.
 
 ---
 
