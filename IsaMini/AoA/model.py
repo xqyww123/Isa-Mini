@@ -7199,7 +7199,6 @@ class SubgoalMaker(GoalContainer, StdBlock):
             node.local_step = config.local_step
             node._recompute_id()
             node.warnings = []
-            node._first_time = True
             node._has_considered_auto_intro = False
             return node
         return Parsed_Opr(cls=type(node), factory=factory, raw={})

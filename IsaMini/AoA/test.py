@@ -11223,6 +11223,54 @@ async def _test_CaseSplit_AmendReconcile_Rematch(root: Root, file: MyIO):
         f"expected 2 MapCase interactions (one per GN), got {interaction_count[0]}"
 
 
+@model_test("CaseSplit_MapCaseKeepsBlocks", "Test_CaseSplit_MapCaseKeepsBlocks.thy", 8)
+async def _test_CaseSplit_MapCaseKeepsBlocks(root: Root, file: MyIO):
+    """A case proof kept through MapCase (`old-*`) ends with a step that opens
+    two blocks: the reinstalled step stays executed, so its blocks and their
+    proofs stay, with no discard notice."""
+    async def keep_old(interaction):
+        assert isinstance(interaction, Interaction_MapCase)
+        print_header(f"MapCase for `{interaction.actual_case}`", file)
+        await interaction.prompt(0, file)
+        last = len(interaction.supplied_options) - 1
+        assert interaction.supplied_options[last] == f"old-{interaction.actual_case}"
+        return await interaction.answer(AnswerIndex(index=last))
+    root.session.launch_interaction = keep_old
+
+    def show(header: str) -> None:
+        print_header(header, file)
+        root.print(0, file, show_warnings=True)
+        print_header(f"{header} (quickview)", file)
+        root.quickview(0, file)
+        s: set = set()
+        root.unfinished_nodes(s)
+        file.write(f"unfinished: {len(s)}\n")
+
+    root.session.age += 1
+    await root.fill("1", [CaseSplit.gen_single({
+        "thought": "on b", "target_isabelle_term": "b", "rule": "default",
+        "proofs": [
+            {"case_name": "True", "body": [{
+                "operation": "InferenceRule", "thought": "both conjuncts",
+                "rule": {"name": "conjI"},
+                "proofs": [[{"operation": "InferenceRule", "rule": {"name": "p"}}],
+                           [{"operation": "InferenceRule", "rule": {"name": "q"}}]]}]},
+            {"case_name": "False", "body": [{"operation": "Obvious", "facts": []}]},
+        ],
+    })])
+    show("After fill")
+
+    root.session.age += 1
+    await root.amend("1", [CaseSplit.gen_single({
+        "thought": "on b, other case names", "target_isabelle_term": "b", "rule": "default",
+        "proofs": [
+            {"case_name": "alt1", "body": [{"operation": "Obvious", "facts": []}]},
+            {"case_name": "alt2", "body": [{"operation": "Obvious", "facts": []}]},
+        ],
+    })])
+    show("After amend, the old proofs kept")
+
+
 @model_test("CaseSplit_AmendReconcile_Drop",
             "Test_CaseSplit_AmendReconcile_Drop.thy", 8)
 async def _test_CaseSplit_AmendReconcile_Drop(root: Root, file: MyIO):

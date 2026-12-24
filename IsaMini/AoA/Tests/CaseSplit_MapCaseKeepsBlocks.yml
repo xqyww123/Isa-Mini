@@ -1,0 +1,144 @@
+--------------------------------------------------
+After fill
+--------------------------------------------------
+variables:
+  - Q: bool ⇒ bool
+  - b: bool
+  - P: bool ⇒ bool
+premises:
+  - p: P ?x
+  - q: Q ?x
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P b ∧ Q b
+proof:
+  - step id: 1
+    thought: on b
+    operation: CaseSplit
+    target term: b
+    cases:
+      - goal id: 1.True
+        premises:
+          - True.prem0: b
+        goal: P True ∧ Q True
+        proof:
+          - step id: 1.True.1
+            thought: both conjuncts
+            operation: Inference Rule
+            rule:
+              - conjI: ?P ⟶ ?Q ⟶ ?P ∧ ?Q
+            derived subgoals:
+              - goal id: 1.True.1.1
+                goal: P True
+                proof:
+                  - step id: 1.True.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - p: P ?x
+                    derived goal:
+                      True
+              - goal id: 1.True.1.2
+                goal: Q True
+                proof:
+                  - step id: 1.True.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - q: Q ?x
+      - goal id: 1.False
+        premises:
+          - False.prem0: ¬ b
+        goal: P False ∧ Q False
+        proof:
+          - step id: 1.False.1
+            operation: Obvious
+--------------------------------------------------
+After fill (quickview)
+--------------------------------------------------
+proven
+unfinished: 0
+--------------------------------------------------
+MapCase for `True`
+--------------------------------------------------
+The case-split operation produced a case `True` (as follows) that does not match any `case_name` you supplied.
+  premises:
+    - True.prem0: b
+  goal: P True ∧ Q True
+Is any of your supplied proof intended for this case?
+  0. new-alt1
+  1. new-alt2
+  2. old-True
+Call `answer_index` with the `index` if so, or with null to leave this case without a proof for now.
+--------------------------------------------------
+MapCase for `False`
+--------------------------------------------------
+The case-split operation produced a case `False` (as follows) that does not match any `case_name` you supplied.
+  premises:
+    - False.prem0: ¬ b
+  goal: P False ∧ Q False
+Is any of your supplied proof intended for this case?
+  0. new-alt1
+  1. new-alt2
+  2. old-False
+Call `answer_index` with the `index` if so, or with null to leave this case without a proof for now.
+--------------------------------------------------
+After amend, the old proofs kept
+--------------------------------------------------
+variables:
+  - Q: bool ⇒ bool
+  - b: bool
+  - P: bool ⇒ bool
+premises:
+  - p: P ?x
+  - q: Q ?x
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P b ∧ Q b
+proof:
+  - step id: 1
+    thought: on b, other case names
+    operation: CaseSplit
+    target term: b
+    cases:
+      - goal id: 1.True
+        premises:
+          - True.prem0: b
+        goal: P True ∧ Q True
+        proof:
+          - step id: 1.True.1
+            thought: both conjuncts
+            operation: Inference Rule
+            rule:
+              - conjI: ?P ⟶ ?Q ⟶ ?P ∧ ?Q
+            derived subgoals:
+              - goal id: 1.True.1.1
+                goal: P True
+                proof:
+                  - step id: 1.True.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - p: P ?x
+                    derived goal:
+                      True
+              - goal id: 1.True.1.2
+                goal: Q True
+                proof:
+                  - step id: 1.True.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - q: Q ?x
+      - goal id: 1.False
+        premises:
+          - False.prem0: ¬ b
+        goal: P False ∧ Q False
+        proof:
+          - step id: 1.False.1
+            operation: Obvious
+    notice:
+      - The cases `alt1`, `alt2` are not found in the resulting cases of the case-split and are thus dropped.
+--------------------------------------------------
+After amend, the old proofs kept (quickview)
+--------------------------------------------------
+step 1: CaseSplit b (changed)
+  notice:
+    - The cases `alt1`, `alt2` are not found in the resulting cases of the case-split and are thus dropped.
+  - 1.True (proven)
+  - 1.False (proven)
+unfinished: 0
