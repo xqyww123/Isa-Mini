@@ -264,12 +264,13 @@ _ISOLATED_DB_DIR: 'str | None' = None
 def _isolated_semantic_db_process():
     """The process's half of running a case against a THROWAWAY semantic DB (an
     empty SEMANTIC_DB_DIR): the env var re-pointed and the cached singletons
-    (Semantic_DB, Experience_Index) dropped, so that everything in this process
-    -- the RPC host thread serving the AoA call included -- reads and writes the
-    throwaway DB.  Entered by run_all_tests around the WHOLE call: a call's
-    start already writes to the DB (the tactic whitelist's interpretations,
-    docs/TACTIC_DESIGN.md), before any test body runs.  The connection's half
-    is _isolated_semantic_db_connection, in the body.
+    (Semantic_DB, Experience_Index, the embed cache) dropped, so that
+    everything in this process -- the RPC host thread serving the AoA call
+    included -- reads and writes the throwaway DB.  Entered by run_all_tests
+    around the WHOLE call: a call's start already writes to the DB (the tactic
+    whitelist's interpretations, docs/TACTIC_DESIGN.md), before any test body
+    runs.  The connection's half is _isolated_semantic_db_connection, in the
+    body.
 
     Why a throwaway DB at all: the memory tests write experiences and exercise
     write_memory's corpus-wide dedup search, so their outcome depends on what
@@ -296,7 +297,8 @@ def _isolated_semantic_db_process():
     import shutil, tempfile
     from Isabelle_Semantic_Embedding.semantics import _Semantic_DB
     from Isabelle_Semantic_Embedding.experience_index import _Experience_Index
-    from Isabelle_Semantic_Embedding.semantic_embedding import _lmdb_envs, _lmdb_lock
+    from Isabelle_Semantic_Embedding.semantic_embedding import (
+        Embedding_Provider, _lmdb_envs, _lmdb_lock)
     from Isabelle_Semantic_Embedding import snapshot_sync
 
     saved_env = os.environ.get("SEMANTIC_DB_DIR")
@@ -306,6 +308,11 @@ def _isolated_semantic_db_process():
     def _reset() -> None:
         _Semantic_DB._close()
         _Experience_Index._close()
+        # The embed cache lives under SEMANTIC_DB_DIR too.  Kept, one opened in
+        # `tmp` would serve every later case from the deleted directory.
+        if Embedding_Provider._cache is not None:
+            Embedding_Provider._cache.close()
+            Embedding_Provider._cache = None
 
     os.environ["SEMANTIC_DB_DIR"] = tmp
     _ISOLATED_DB_DIR = tmp
