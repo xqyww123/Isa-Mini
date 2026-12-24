@@ -107,14 +107,13 @@ val _ = assert (S.get_cached_proof thy \<^unchecked_name>\<open>TPSHH.K22\<close
 
 (*22b: the skip rule seen from the positive side: the record that failed
       under the id is NOT replayed again under the hash.  The yardstick is one
-      replay's count, measured first through the same channel, so the test
-      does not depend on how often one replay invokes the method.*)
-val kws = Keyword.no_major_keywords (Thy_Header.get_keywords (Proof_Context.theory_of ctxt))
+      replay's count, measured first through the same replay, replay_record, so
+      the test does not depend on how often one replay invokes the method.*)
 val g22b = goal_of ctxt "(u::nat) * 1 = u"
 val h22b = Hasher.all_goals (ctxt, g22b)
 val _ = replays := 0
-val _ = \<^try>\<open>ignore (Phi_Sledgehammer_Solver.eval_prf_str kws 1 (S.replay_limits t1) "(count_fail)[1]" (ctxt, g22b))
-                 catch Phi_Sledgehammer_Solver.Auto_Fail _ => ()\<close>
+val _ = assert (is_none (Phi_Sledgehammer_Solver.replay_record (ctxt, g22b) (t1, "(count_fail)[1]")))
+          "test22b count_fail fails"
 val per_replay = !replays
 val _ = assert (per_replay > 0) "test22b count_fail is reached"
 val _ = S.update_cached_proof thy {id = \<^unchecked_name>\<open>TPSHH.K22b\<close>, hash = SOME h22b, rewrites = false} (t1, "(count_fail)[1]")

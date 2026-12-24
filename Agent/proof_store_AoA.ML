@@ -30,14 +30,15 @@ signature PROOF_STORE_AoA = sig
   val l1_invalidate : Phi_Proof_Store.proof_id -> unit
 
   (* Level 0 (§2.3): the lookup-and-replay brick, every level before any
-     search and outside any fork.  Three levels, in order:
-       1. L2 by proof id.  A hit that fails to replay is tombstoned
-          (invalidate_proof_cache) and the lookup falls through.
+     search and outside any fork.  Three levels, in order; the first two are
+     Phi_Proof_Store.lookup_cached_proof with `key` and `hash`,
+     Maintain_And_Promote when write_store, else Maintain:
+       1. L2 by proof id.  A hit that fails to replay is tombstoned and the
+          lookup falls through.
        2. L2 by goal hash (skipped when no hash is given).  A hit that replays
           is promoted: written to L2 under `key` with that hash (gated by
           write_store; L2 only, never L1).  One that fails is forgotten in
-          memory only (invalidate_proof_cache_by_hash: no frame) and the
-          lookup falls through.
+          memory only (no frame) and the lookup falls through.
        3. L1 by proof id.  A hit that replays while L2 is cold is upgraded
           into an L2 entry (gated by write_store); one that fails is
           invalidated (l1_invalidate) and the result is a miss.
@@ -45,20 +46,15 @@ signature PROOF_STORE_AoA = sig
      same times, same text -- is not replayed again but counted as failed
      outright.  Invalidations are store maintenance and are NOT gated.
      Every level returns (standard-machine times, text) and replays through
-     the one generic channel eval_prf_str; a text of the form `aoa_replay "…"`
-     enters the pure-ML §2.7 flow through that method, never through a second
-     path.  The hash is computed by the caller: this brick holds no key recipe.
-     Do not wrap another timeout around this: the replay limits are
-     replay_limits of the recorded std_time, applied inside eval_prf_str. *)
+     Phi_Sledgehammer_Solver.replay_record; a text of the form
+     `aoa_replay "…"` enters the pure-ML §2.7 flow through that method, never
+     through a second path.  The hash is computed by the caller: this brick
+     holds no key recipe.  Do not wrap another timeout around this: the
+     replay limits are replay_limits of the recorded std_time, applied inside
+     the replay. *)
   val store_hit_replay : {key: Phi_Proof_Store.proof_id, hash: Hasher.digest option, write_store: bool}
                       -> Proof.context * thm
                       -> (Phi_Proof_Store.times * string * thm) option
-
-  (* One stored record replayed on a goal: its text evaluated as a method
-     under replay_limits of the record's std_time; SOME th on success, NONE
-     on Auto_Fail, anything else re-raised.  Reads and writes no store;
-     store_hit_replay's per-record step. *)
-  val replay_record : Proof.context * thm -> Phi_Proof_Store.times * string -> thm option
 
 end
 
@@ -113,72 +109,27 @@ fun l1_invalidate key =
 
 end (*local*)
 
-(* SOME th on success; NONE only on Auto_Fail (eval_prf_str's whole failure
-   vocabulary) — anything else is a bug and must escape.  Capture site
-   (EVENT_LOG_PLAN 7): anything escaping the replay — including a traceless
-   Interrupt_Breakdown record — is logged before it is re-raised unchanged;
-   Auto_Fail is the ordinary miss and is excluded from the record predicate.
-   The region is bounded by the replay_limits applied inside eval_prf_str. *)
-fun replay_record (ctxt, sequent) (std_time, prf_text) =
-  let val thy = Proof_Context.theory_of ctxt
-      val kws = Keyword.no_major_keywords (Thy_Header.get_keywords thy)
-      val n = Thm.nprems_of sequent
-   in case Exn.capture_body (fn () =>
-            Exception_Log.capture
-              {site = "store replay",
-               record = fn Phi_Sledgehammer_Solver.Auto_Fail _ => false
-                         | e => Exception_Log.default_record e}
-              (fn () =>
-                Phi_Sledgehammer_Solver.eval_prf_str kws n
-                  (Phi_Proof_Store.replay_limits std_time) prf_text (ctxt, sequent)
-                |> (fn (_, (_, th)) => th))) of
-        Exn.Res th => SOME th
-      | Exn.Exn (Phi_Sledgehammer_Solver.Auto_Fail _) => NONE
-      | Exn.Exn exn => Exn.reraise exn
-  end
-
-fun store_hit_replay {key, hash, write_store} (ctxt, sequent) =
-  let val thy = Proof_Context.theory_of ctxt
-      val replay = replay_record (ctxt, sequent)
-      (* `failed` holds the records earlier levels gave up on: one of them met
-         again is a failure without another replay. *)
-      fun replay_unless failed (s as (std_time, prf_text)) =
-        if member (op =) failed s then NONE
-        else Option.map (fn th => (std_time, prf_text, th)) (replay s)
-      (* L2 is cold under `key` on every route that writes here (miss, or
-         hit-then-tombstone): write the row as-is -- same times, same text. *)
-      fun write_l2 (std_time, prf_text, _) =
-        if write_store
-        then Phi_Proof_Store.update_cached_proof thy {id = key, hash = hash, rewrites = false} (std_time, prf_text)
-        else ()
-      fun try_l1 failed =
-        case l1_lookup key of
-          NONE => NONE
-        | SOME s =>
-            (case replay_unless failed s of
-               SOME hit => (write_l2 hit; SOME hit)
-             | NONE => (l1_invalidate key; NONE))
-      fun try_hash failed =
-        case hash of
-          NONE => try_l1 failed
-        | SOME h =>
-            case Phi_Proof_Store.get_cached_proof_by_hash thy h of
-              NONE => try_l1 failed
-            | SOME s =>
-                (case replay_unless failed s of
-                   SOME hit => (write_l2 hit; SOME hit)   (*promotion*)
-                 | NONE =>
-                     (* ruling I: the hash entry is forgotten, no frame is written *)
-                     (Phi_Proof_Store.invalidate_proof_cache_by_hash h thy;
-                      try_l1 (s :: failed)))
-   in case Phi_Proof_Store.get_cached_proof thy key of
-        NONE => try_hash []
-      | SOME s =>
-          (case replay_unless [] s of
-             SOME hit => SOME hit   (*L2 hit: zero write-back*)
-           | NONE =>
-               (Phi_Proof_Store.invalidate_proof_cache true key thy;
-                try_hash [s]))
+fun store_hit_replay {key, hash, write_store} (cs as (ctxt, _)) =
+  let fun hit ((std_time, prf_text), (_, th)) = (std_time, prf_text, th)
+      val access = if write_store then Phi_Proof_Store.Maintain_And_Promote
+                   else Phi_Proof_Store.Maintain
+   in case Phi_Proof_Store.lookup_cached_proof {id = key, hash = hash, access = access}
+             Phi_Sledgehammer_Solver.replay_record cs of
+        (SOME r, _) => SOME (hit r)
+      | (NONE, failed) =>
+          (* level 3.  L2 is cold under `key` here (a miss, or a hit tombstoned):
+             an L1 hit is written as-is -- same times, same text. *)
+          (case l1_lookup key of
+             NONE => NONE
+           | SOME s =>
+               (case if member (op =) failed s then NONE else Phi_Sledgehammer_Solver.replay_record cs s of
+                  SOME r =>
+                    ((if write_store
+                      then Phi_Proof_Store.update_cached_proof (Proof_Context.theory_of ctxt)
+                             {id = key, hash = hash, rewrites = false} s
+                      else ());
+                     SOME (hit (s, r)))
+                | NONE => (l1_invalidate key; NONE)))
   end
 
 end

@@ -4406,11 +4406,11 @@ fun default_prover timeout_opt override ctxt =
                 error (Phi_Sledgehammer_Solver.error_message ctxt goal)
   end
 
-(*The times reported with the proof are the standard-machine times of whatever
-  the prover last measured: for Phi_Sledgehammer_Solver.auto, the verification
-  replay on a search, this replay's own measurement on a store hit.  `auto`
-  hands back a raw measurement on both routes, so the division happens here,
-  once, and every time inside a blob is standard-machine time like the store's.*)
+(*The times the prover hands back are on this machine's clock: for
+  Phi_Sledgehammer_Solver.auto, the verification replay's measurement on a
+  search, the record's times (machine_time) on a store hit.  The division
+  happens here, once, so every time inside a blob is standard-machine time
+  like the store's.*)
 fun HAMMER_i (prover : string option -> Proof.context -> thm -> (Phi_Proof_Store.times * string) * thm)
              step_id (ctxt, HHF (s,facts) :: S) =
   let val (_, _, ID_BASE) = IPS_Data.get ctxt

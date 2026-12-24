@@ -261,9 +261,11 @@ requirements:
     # The three sessions ROOT names.  Performant_Isabelle_ML is deliberately NOT listed:
     # this ROOT does not name it, it arrives through auto-sledgehammer and isabelle-rpc,
     # and declaring transitive session deps is how a version bound ends up in two places.
-    # ROOT:2  Minilang = Auto_Sledgehammer.  >=0.3.2: Agent/agent.ML calls
-    # Phi_Sledgehammer_Solver.with_concept_cache, which first ships in 0.3.2.
-    - auto-sledgehammer >=0.3.2,<0.4.0
+    # ROOT:2  Minilang = Auto_Sledgehammer.  >=0.3.3: Agent/proof_store_AoA.ML calls
+    # Phi_Proof_Store.lookup_cached_proof and Phi_Sledgehammer_Solver.replay_record,
+    # which first ship in 0.3.3.  Superseded floor, for the record: >=0.3.2 was for
+    # Phi_Sledgehammer_Solver.with_concept_cache, which Agent/agent.ML calls.
+    - auto-sledgehammer >=0.3.3,<0.4.0
     # ROOT:9  Minilang_AoA sessions; also a pyproject dependency.  >=0.7.0: AoA's
     # write_memory goes through the embedding library's write_experience, which reads
     # the pair that the callback Experience.constituents answers from 0.7.0.

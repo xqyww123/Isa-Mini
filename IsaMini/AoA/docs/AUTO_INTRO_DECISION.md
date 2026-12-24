@@ -182,7 +182,7 @@ and `INTRO''` (`library/proof.ML`) call `Minilang.need_intro` directly.
 
 **Only at insertion.** The decision is read only when AoA decides whether to
 insert an automatic Intro. The step it inserts is recorded as an ordinary
-`INTRO` op, and replay (`aoa_replay_method`, `Proof_Store_AoA.replay_record`)
+`INTRO` op, and replay (`aoa_replay_method`, `Phi_Sledgehammer_Solver.replay_record`)
 interprets the recorded ops in ML without consulting hooks or exemptions.
 So a stored proof replays the same with or without them, the proof store key
 (`Hasher.all_goals`) needs no part for them, and TAT's proof check and the
