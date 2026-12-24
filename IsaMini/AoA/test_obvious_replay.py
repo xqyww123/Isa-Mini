@@ -74,7 +74,7 @@ def test_braun_ih_in_obvious_rule_and_nested_discharge():
     assert model.Minilang_Operation.HAMMER([ref], 30).pack()[1][0][0][0] == expected
     assert model._rule_source_with_attributes(ih["name"], ih) == expected
     outer = {"name": "r", "discharge": [ih]}
-    assert model._rule_source_with_attributes("r", outer) == f"r[xOF {expected}]"
+    assert model._rule_source_with_attributes("r", outer) == f"r[Minilang.xOF {expected}]"
 
 
 _VERDICT = "The goal is non-trivial and a step-by-step proof is required."

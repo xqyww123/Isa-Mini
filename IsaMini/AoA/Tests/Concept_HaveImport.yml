@@ -1,0 +1,90 @@
+--------------------------------------------------
+`Have K: mon (gm 0)` unproved, then the rule `K.mon.op_e`
+--------------------------------------------------
+premises:
+  - h: R (0 :: nat)
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: op⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ ∈ car⇘gm (0 :: nat)⇙
+proof:
+  - step id: 1
+    thought: the structure
+    operation: Have
+    statement:
+      english: gm 0 is a mon
+      conclusion: mon (gm 0)
+    name: K
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `1.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon (gm (0 :: nat))
+  - step id: 2
+    thought: the imported copy
+    operation: Inference Rule
+    rule:
+      - K.op_e: op⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ ∈ car⇘gm (0 :: nat)⇙
+--------------------------------------------------
+The Have proved
+--------------------------------------------------
+premises:
+  - h: R (0 :: nat)
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: op⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ ∈ car⇘gm (0 :: nat)⇙
+proof:
+  - step id: 1
+    thought: the structure
+    operation: Have
+    statement:
+      english: gm 0 is a mon
+      conclusion: mon (gm 0)
+    name: K
+    proof:
+      - step id: 1.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF h]: R ?n ⟶ mon (gm ?n)
+  - step id: 2
+    thought: the imported copy
+    operation: Inference Rule
+    rule:
+      - K.op_e: op⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ ∈ car⇘gm (0 :: nat)⇙
+Have K imported: local.K.mon.op_e
+unfinished: 0
+assembled: CONCEPT_IMPORT(True), RULE, END, RULE, END
+--------------------------------------------------
+An empty `Have L: mon (gm 0)` inserted after `Have K`
+--------------------------------------------------
+premises:
+  - h: R (0 :: nat)
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: op⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ ∈ car⇘gm (0 :: nat)⇙
+proof:
+  - step id: 1
+    thought: the structure
+    operation: Have
+    statement:
+      english: gm 0 is a mon
+      conclusion: mon (gm 0)
+    name: K
+    proof:
+      - step id: 1.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF h]: R ?n ⟶ mon (gm ?n)
+  - step id: 1A
+    thought: again
+    operation: Have
+    statement:
+      english: gm 0 is a mon
+      conclusion: mon (gm 0)
+    name: L
+  - step id: 2
+    thought: the imported copy
+    operation: Inference Rule
+    rule:
+      - K.op_e: op⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ e⇘gm (0 :: nat)⇙ ∈ car⇘gm (0 :: nat)⇙
+Have K imported: local.K.mon.op_e
+Have L imported: nothing
+unfinished: 0
+assembled: CONCEPT_IMPORT(True), RULE, END, CONCEPT_IMPORT(True), CONCEPT_END, RULE, END

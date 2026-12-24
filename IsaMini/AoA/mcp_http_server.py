@@ -1683,7 +1683,10 @@ async def _request_tool_logic(session: Session, args: dict) -> tuple[str, bool]:
             # The node is freshly created under GlobalEnv (disjoint from this
             # worker's target subtree), so it holds no handle and blocks nobody.
             assert node.worker_handle is None
-            outcome = await _run_worker_on(session, node, "", [], headless=True)
+            # One that session Concept's search already closed takes the proved
+            # branch without a prover (CONCEPT_A_MINILANG_PLAN 3.3).
+            outcome = (WorkerYield.PROVED() if node.is_proof_finished()
+                       else await _run_worker_on(session, node, "", [], headless=True))
             # A headless prover yields ONLY terminal outcomes (the difficulty park
             # is skipped for it; refute forks an autonomous adjudicator; a constraint
             # it raises on its OWN global Have is resolved IN-LOOP, never a park). A
@@ -2244,6 +2247,11 @@ def _edit_schema_for(runtime: Runtime) -> dict:
     themselves, which is name order for the user operations
     (docs/USER_OPERATIONS.md, section 5.3)."""
     schema = copy.deepcopy(BASE_EDIT_SCHEMA)
+    # A built-in the call leaves out (Interpret_Locale, by AoA_enable_locale) goes
+    # with its definition; shared definitions stay.
+    for name in BUILTIN_OPERATIONS.keys() - runtime.operations.keys():
+        del schema["$defs"][name]
+        schema["$defs"]["Operation"]["anyOf"].remove({"$ref": f"#/$defs/{name}"})
     for name, meta in runtime.operations.items():
         if name not in BUILTIN_OPERATIONS:
             # Match the built-ins even when a plugin declares its fields in

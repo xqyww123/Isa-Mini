@@ -67,6 +67,15 @@ val chk_working_mode : string -> unit
 val deconflict_bound_names : term -> term
 val deconflict_bound_names_thm : thm -> thm
 
+(* concept: every command that gets new facts notes them through note_thmss_handed *)
+
+val hand_over : thm list -> Proof.context -> Proof.context
+val note_thmss_handed : (Thm.binding * (thm list * attribute list) list) list ->
+  Proof.context -> (string * thm list) list * Proof.context
+val note_thms_handed : Thm.binding * (thm list * attribute list) list ->
+  Proof.context -> (string * thm list) * Proof.context
+val xOF : bool -> Proof.context -> (thm * Position.T) option list -> thm -> thm
+
 (* Operations *)
 
 val INIT : Proof.context -> thm -> state
@@ -160,6 +169,12 @@ val INDUCT : bool * ((binding option * (term * bool)) option list list *
           -> operation
 val INDUCT'' : Token.src * opt_var_names * fact list -> operation
 val INDUCT_CMD : command
+val INDUCT_replay : int list ->
+             bool * ((binding option * (term * bool)) option list list *
+              (((string * typ) list list * term option list) * thm list option))
+          -> opt_var_names
+          -> induct_facts
+          -> operation
 
 (* CASE_SPLIT only takes `using` facts — no insertion slot. (If a case
  * analysis ever needs a named-facts TAG channel like INDUCT's, follow
@@ -172,6 +187,10 @@ val CASE_SPLIT   : bool * (term option list list * thm option)
                 -> operation
 val CASE_SPLIT'' : Token.src * opt_var_names * fact list -> operation
 val CASE_SPLIT_CMD : command
+val CASE_SPLIT_replay : int list -> bool * (term option list list * thm option)
+                -> opt_var_names
+                -> thm list
+                -> operation
 val BIND_CASE : string -> operation
 
 (* AoA's analysis of an INDUCT / CASE_SPLIT before it runs: the method run
@@ -200,6 +219,14 @@ val HAVE : (binding * string option * mixfix) list
 val HAVE'' : (binding * typ option * mixfix) list
         -> (Attrib.binding * (term * term list) list) list
         -> (Attrib.binding * (term * term list) list) list
+        -> operation
+(* HAVE, and where its result is a single concept fact with no premise and no schematic term
+ * variable, its concept facts imported under its name as `use_concept K:` does.
+ * The bool: the import must happen (a replay of a recorded one). *)
+val HAVE_import : bool
+        -> (binding * string option * mixfix) list
+        -> (Attrib.binding * (string * string list) list) list
+        -> (Attrib.binding * (string * string list) list) list
         -> operation
 val HAVE_CMD : command
 
@@ -249,6 +276,7 @@ val default_prover : Time.time option -> Sledgehammer.fact_override -> Proof.con
                   -> string option -> Proof.context -> thm -> (Phi_Proof_Store.times * string) * thm
 
 val END : Sledgehammer.fact_override -> operation
+val END_concept : Sledgehammer.fact_override -> operation
 val END_CMD : command
 datatype endblk_type = T_END | T_NXT
 val type_of_end : state -> endblk_type option
@@ -415,6 +443,17 @@ exception INTERPRET_FACTS_COUNT of int
    later error messages.  Each pair is (internal skolem name, external name). *)
 exception DISCARDED_VARS of (string * string) list
 
+(* Fired by CASE_SPLIT / INDUCT when session Concept's search proved concept premises that the
+   rule put in front of its cases: their numbers among the new subgoals, in descending order.
+   AoA records them; the _replay variants prove exactly the recorded ones. *)
+exception CONCEPT_PREMISES_PROVED of int list
+
+(* HAVE_import: the import of the concept facts of the HAVE fact ran, with the names it bound,
+   possibly none (fired at the close of the block); and the failure of that import, told apart
+   from a proof failure. *)
+exception CONCEPT_FACTS_IMPORTED of string list
+exception CONCEPT_IMPORT_FAIL of string
+
 end
 
 structure Minilang : MINILANG = struct
@@ -456,6 +495,33 @@ fun deconflict_bound_names_thm thm =
    in if prop aconv prop' then thm
       else Thm.renamed_prop prop' thm
   end
+
+(* concept *)
+
+(*Hand new facts over to assumption destruction: noted once more, without a name, with the
+  attribute that session Concept gives for this, if its interface is in the theory*)
+fun hand_over [] ctxt = ctxt
+  | hand_over ths ctxt =
+      (case Minilang_Concept_Hooks.package ctxt of
+        NONE => ctxt
+      | SOME {extract_concepts, ...} =>
+          (case extract_concepts ctxt of
+            NONE => ctxt
+          | SOME attr =>
+              #2 (Proof_Context.note_thms "" ((Binding.empty, [attr]), [(ths, [])]) ctxt)))
+
+(*Proof_Context.note_thmss "", then all the facts noted handed over at once*)
+fun note_thmss_handed facts ctxt =
+  let val (noted, ctxt') = Proof_Context.note_thmss "" facts ctxt
+  in (noted, hand_over (maps #2 noted) ctxt') end
+
+fun note_thms_handed fact = note_thmss_handed [fact] #>> the_single
+
+(*xOF by session Concept where its interface is in the theory, else Minilang's own*)
+fun xOF prove_discharge ctxt args rule =
+  (case Minilang_Concept_Hooks.package ctxt of
+    SOME {xOF, ...} => xOF (Minilang_Aux.xOF_params prove_discharge) ctxt args rule
+  | NONE => Minilang_Aux.xOF prove_discharge ctxt (map (Option.map #1) args) rule)
 
 
 type variables = (string * typ) list
@@ -1727,7 +1793,7 @@ fun INTRO' mode split_prem_conj_opt bs premise_names s =
                 end
               ) bindings_filtered []
          in ctxt
-         |> Proof_Context.note_thmss "" bindings_grouped
+         |> note_thmss_handed bindings_grouped
          |> apfst (map (apsnd (map Thm.prop_of))
                 #> flatten_facts
                 #> pair (map2 (fn bind => fn (_, cterm) => (bind, Thm.typ_of_cterm cterm)) binds (#params foc)))
@@ -2116,7 +2182,7 @@ fun UNFOLD_FACT' prep_thms raw_defs fact_names (ctxt, SK as HHF (st, items) :: S
       val facts = map ( Proof_Context.get_thms ctxt
                      #> map ( Local_Defs.unfold ctxt defs ) ) fact_names
    in ctxt
-   |> Proof_Context.note_thmss "" ( map (rpair [] o Binding.name) fact_names
+   |> note_thmss_handed ( map (rpair [] o Binding.name) fact_names
                                       ~~ map (single o rpair []) facts)
    |-> (fn new_facts =>
      rpair (HHF (st, cat_items ([], map (apsnd (map Thm.prop_of)) new_facts |> flatten_facts) items) :: S))
@@ -2243,7 +2309,12 @@ fun INIT c st =
       val vars' = Vartab.fold (fn ((N,~1),T) => (fn L => (N,T) :: L)
                                 | _ => I) vars []
       val st' = init_goal c st0
-   in ((init_ctxt c st0, [HHF (st', (vars',local_facts)), ENDBLK T_END]), Symtab.empty, 0)
+      (*the facts indexed in the proof context and not in facts'*)
+      val outer = Termtab.make_set (map (Thm.prop_of o #1) (Facts.props facts'))
+      val handed =
+        map #1 (Facts.props facts) |> filter_out (Termtab.defined outer o Thm.prop_of)
+   in ((init_ctxt c st0 |> hand_over handed, [HHF (st', (vars',local_facts)), ENDBLK T_END]),
+       Symtab.empty, 0)
   end
 
 fun INIT'  st = INIT (Proof.context_of st) (#goal (Proof.simple_goal st))
@@ -2563,10 +2634,48 @@ fun make_case term =
 
 (* What CASES' needs of the method's run: the rules given to the method (one per target), the
    subgoals merged into the method's goal (diff), the k leading new subgoals no case describes,
-   and for each case premise whether its conclusion is literally the rule's conclusion: the named
-   case premises by name, those behind the names (the tail blocks) in order. *)
+   the first concept_premises of them being the concept premises the method put in front, and for
+   each case premise whether its conclusion is literally the rule's conclusion: the named case
+   premises by name, those behind the names (the tail blocks) in order. *)
 type method_run =
-  {rules: thm list, diff: int, k: int, named_cases: (string * bool) list, tail_cases: bool list}
+  {rules: thm list, diff: int, k: int, concept_premises: int, named_cases: (string * bool) list,
+   tail_cases: bool list}
+
+(*The concept premises in front that session Concept's search proved, numbered among the new
+  subgoals, in descending order: put into the method's result context, so that only the run
+  chosen counts*)
+structure Proved_Concept_Premises = Proof_Data
+(
+  type T = int list
+  fun init _ = []
+);
+
+(*After the method's tactic, each of the L concept premises in front tried once, last first, by
+  the search that leaves no condition and proves the goal or leaves it; proving: NONE tries every
+  one, SOME ns those numbered ns.  A goal with a schematic variable in its conclusion is not
+  tried.  The premises proved go into Proved_Concept_Premises, also where none is*)
+fun prove_concept_premises proving L ctxt0 tac =
+  let
+    val search =
+      if L = 0 then NONE
+      else Option.map #concept_fact_tac (Minilang_Concept_Hooks.package ctxt0)
+    fun tried i = (case proving of NONE => true | SOME ns => member (op =) ns i)
+    fun prove search_tac ctxt i (st, proved) =
+      if not (tried i) orelse
+        Term.exists_subterm is_Var (Logic.strip_assums_concl (Thm.prem_of st i))
+      then (st, proved)
+      else
+        (case Seq.pull (SOLVED' (search_tac ctxt) i st) of
+          SOME (st', _) => (st', i :: proved)
+        | NONE => (st, proved))
+    fun close (ctxt, st) =
+      let
+        val (st', proved) =
+          (case search of
+            NONE => (st, [])
+          | SOME search_tac => fold (prove search_tac ctxt) (L downto 1) (st, []))
+      in Seq.single (Seq.Result (Proved_Concept_Premises.put (rev proved) ctxt, st')) end
+  in Seq.maps_results close o tac end
 
 fun is_closed_case closed (_, Rule_Cases.Case {binds, ...}) =
   exists (fn ((x, _), SOME t) => x = Rule_Cases.case_conclN andalso closed t | _ => false) binds
@@ -2627,9 +2736,11 @@ fun check_blocks st00 rules blocks =
 
 fun CASES' induct ADDITIONAL_NOTES safe_names smart_rename no_simp apply_rule first_vars (SK as (ctxt0, HHF (st00, items00) :: _)) =
   apply_rule SK
-    |> (fn ({rules, diff, k, named_cases, tail_cases} : method_run,
+    |> (fn ({rules, diff, k = k0, named_cases, tail_cases, ...} : method_run,
             (ctxt, SK as HHF (rule, items0) :: REMAIN_SK)) =>
-   let val N = num_goals_of' rule - num_goals_of' st00 + 1 + diff
+   let val proved = Proved_Concept_Premises.get ctxt
+       val k = k0 - length proved
+       val N = num_goals_of' rule - num_goals_of' st00 + 1 + diff
        val goals = take N (goals_of' rule)
        val stored = Proof_Context.dest_cases (SOME ctxt0) ctxt
                  |> (if induct then drop_closed_inducts else drop_closed_cases) (N - k)
@@ -2641,16 +2752,21 @@ fun CASES' induct ADDITIONAL_NOTES safe_names smart_rename no_simp apply_rule fi
        fun tail_flag i =
          if length tail_cases = length tail then nth tail_cases i
          else not (null tail_cases) andalso forall I tail_cases
-       fun prem_case i goal = ("Prem" ^ string_of_int i, make_case goal)
+       (*a premise block keeps its number among the rule's premises: a proved concept premise
+         only leaves a gap; names are made unique as if no premise were proved, so that a name
+         does not depend on which are (CONCEPT_A_MINILANG_PLAN 3.6)*)
+       fun prem_name i = "Prem" ^ string_of_int i
+       val names =
+         map prem_name (0 upto k0 - 1) @ map #1 stored @
+         map_index (fn (i, _) => prem_name (k0 + i)) tail
+         |> variant_name_list (quanlifiers_of (print_stack SK))
+         |> map_index I |> filter_out (fn (i, _) => member (op =) proved (i + 1)) |> map #2
        val blocks =
-         map_index (fn (i, goal) => (prem_case i goal, false)) (take k goals) @
-         map (fn c => (c, named_flag (#1 c))) stored @
-         map_index (fn (i, goal) => (prem_case (k + i) goal, tail_flag i)) tail
+         names ~~ (map make_case (take k goals) @ map #2 stored @ map make_case tail) ~~
+         (replicate k false @ map (named_flag o #1) stored @
+          map_index (fn (i, _) => tail_flag i) tail)
        val _ = check_blocks st00 rules blocks
        val cases = map #1 blocks
-       val used_qualifiers = quanlifiers_of (print_stack SK)
-       val cases = variant_name_list used_qualifiers (map #1 cases)
-                ~~ map #2 cases
 
        fun is_case x t =
             x = Rule_Cases.case_conclN andalso not (Term.exists_subterm Term.is_Var t)
@@ -2776,7 +2892,7 @@ fun CASES' induct ADDITIONAL_NOTES safe_names smart_rename no_simp apply_rule fi
             in ctxt
             |> not (null pairs) ?
                ( Proof_Context.note_thms "" ((binding,[]), [(maps snd pairs,[])]) #> snd)
-            |> Proof_Context.note_thmss "" (ADDITIONAL_NOTES ctxt tagged @ notes)
+            |> note_thmss_handed (ADDITIONAL_NOTES ctxt tagged @ notes)
            end )
          |> (fn (thms0, ctxt) =>
         let val thms = map (apfst simp_fact_name') thms0
@@ -2822,6 +2938,9 @@ fun CASES' induct ADDITIONAL_NOTES safe_names smart_rename no_simp apply_rule fi
 
 exception IH_MAP of (string * string list) list
 exception DISCARDED_VARS of (string * string) list
+exception CONCEPT_PREMISES_PROVED of int list
+exception CONCEPT_FACTS_IMPORTED of string list
+exception CONCEPT_IMPORT_FAIL of string
 
 (* Auto-insert mechanism for induction (previously named induct_auto_use_facts).
  * When enabled, local facts mentioning "dirty" free variables (those being
@@ -3039,7 +3158,7 @@ fun prepare_rule ctxt policy kind facts rules =
       |> (fn th => #1 (Thm.apply_attribute name_cases th (Context.Proof ctxt)))
     val flags = map (fn A => Logic.strip_assums_concl A aconv Thm.concl_of joined) case_prems
   in
-    ({rules = rule' :: tl rules, diff = length rules - 1, k = p + L,
+    ({rules = rule' :: tl rules, diff = length rules - 1, k = p + L, concept_premises = L,
       named_cases = names ~~ take (length names) flags, tail_cases = drop (length names) flags},
      facts', c - length (filter (fn q => q <= c) ps), c)
   end
@@ -3048,10 +3167,12 @@ fun prepare_rule ctxt policy kind facts rules =
  * (its Seq.try); a rule given by `rule:` is the only candidate and fails as it is. A policy
  * violation is not a failure to apply: it stops the command. With no candidate at all, the
  * method runs without a rule (`unpicked`) and reports that itself, as before. *)
-fun apply_rule kind explicit candidates prepare unpicked SK =
+fun apply_rule proving kind explicit candidates prepare unpicked SK =
   let
-    fun run (info, tac) =
-      (info, apply' ("Fail to apply the " ^ kind ^ " operation.") (get_reporter ()) tac NONE SK)
+    fun run (info : method_run, tac) =
+      (info,
+        apply' ("Fail to apply the " ^ kind ^ " operation.") (get_reporter ())
+          (prove_concept_premises proving (#concept_premises info) (#1 SK) tac) NONE SK)
     fun try_all [] last =
           raise OPR_FAIL (PROOF_FAIL,
             "No " ^ kind ^ " rule applies here. Tried: " ^
@@ -3063,11 +3184,33 @@ fun apply_rule kind explicit candidates prepare unpicked SK =
               handle OPR_FAIL (_, msg) => try_all rest msg
                    | ERROR msg => try_all rest msg
           end
-   in case (explicit, candidates) of
+    val result as (_, (ctxt, _)) =
+      (case (explicit, candidates) of
         (true, [rules]) => run (prepare rules)
-      | (_, []) => run ({rules = [], diff = 0, k = 0, named_cases = [], tail_cases = []}, unpicked)
-      | _ => try_all candidates ""
-  end
+      | (_, []) =>
+          run ({rules = [], diff = 0, k = 0, concept_premises = 0, named_cases = [],
+                tail_cases = []}, unpicked)
+      | _ => try_all candidates "")
+    (*the record is checked on the run chosen, not by trying another candidate*)
+    val proved = Proved_Concept_Premises.get ctxt
+    val _ =
+      (case proving of
+        SOME ns =>
+          (*only the recorded premises are tried, so a mismatch is one not proved in this run*)
+          (case map string_of_int (sort int_ord (subtract (op =) proved ns)) of
+            [] => ()
+          | [i] =>
+              raise OPR_FAIL (PROOF_FAIL, "New subgoal " ^ i ^ ", a concept premise of the " ^
+                "rule, was proved when this proof was recorded, but not in this replay.")
+          | is =>
+              let val (init, last) = split_last is in
+                raise OPR_FAIL (PROOF_FAIL, "New subgoals " ^ commas init ^ " and " ^ last ^
+                  ", concept premises of the rule, were proved when this proof was recorded, " ^
+                  "but not in this replay.")
+              end)
+      | NONE => ())
+    val _ = if null proved then () else get_reporter () (Internal (CONCEPT_PREMISES_PROVED proved))
+   in result end
 
 (* Structure-side type declarations matching the signature. SML requires
  * the structure to repeat concrete `type t = ty` bindings even when the
@@ -3122,7 +3265,7 @@ fun analyze_case_split s target opt_rule =
            Induct.cases_context_tactic true insts (SOME (hd rules)) facts 1)
   end
 
-fun INDUCT' (no_simp, (insts, ((arbitrary, taking), opt_rule))) first_vars
+fun INDUCT' proving (no_simp, (insts, ((arbitrary, taking), opt_rule))) first_vars
             ({using, insertion} : induct_facts)
             (ctxt, SK) =
   let
@@ -3248,7 +3391,7 @@ fun INDUCT' (no_simp, (insts, ((arbitrary, taking), opt_rule))) first_vars
                                | _ => NONE))
                  insts
       val ret = CASES' true (maps o update_tampered) induct_safe_names smart_rename no_simp
-                  (apply_rule "induction" (is_some opt_rule) candidates prepare
+                  (apply_rule proving "induction" (is_some opt_rule) candidates prepare
                      (method 0 0 NONE using))
                   first_vars (ctxt, SK)
    in get_reporter () (Internal (IH_MAP (!IH_map)))
@@ -3257,7 +3400,7 @@ fun INDUCT' (no_simp, (insts, ((arbitrary, taking), opt_rule))) first_vars
     ; ret
   end
 
-fun CASE_SPLIT' (no_simp, (insts, opt_rule)) vars (using : thm list) (ctxt, SK) =
+fun CASE_SPLIT' proving (no_simp, (insts, opt_rule)) vars (using : thm list) (ctxt, SK) =
   let
       val policy = parse_consumes_policy (Config.get ctxt consumes_policy)
       val _ = reject_leading_dummy (is_some opt_rule) using
@@ -3269,12 +3412,13 @@ fun CASE_SPLIT' (no_simp, (insts, opt_rule)) vars (using : thm list) (ctxt, SK) 
          in (info, Induct.cases_context_tactic (not no_simp) insts (SOME (hd rules')) facts' 1)
         end
    in CASES' false (K (K [])) [] NONE no_simp
-        (apply_rule "case-split" (is_some opt_rule) candidates prepare
+        (apply_rule proving "case-split" (is_some opt_rule) candidates prepare
            (Induct.cases_context_tactic (not no_simp) insts NONE using 1))
         vars (ctxt, SK)
   end
 
-val INDUCT = timed_OPR 10 ooo INDUCT'
+val INDUCT = timed_OPR 10 ooo INDUCT' NONE
+fun INDUCT_replay ns = timed_OPR 10 ooo INDUCT' (SOME ns)
 fun INDUCT'' (args, vars, raw_using) s =
   let val ctxt = context_of s
       val toks = if \<^try>\<open>Token.is_eof (List.last args) catch _ => false\<close>
@@ -3282,7 +3426,7 @@ fun INDUCT'' (args, vars, raw_using) s =
                  else args @ [Token.eof]
       val (args', _) = ind_synt (Context.Proof ctxt) toks
       val using = Attrib.eval_thms ctxt raw_using
-   in timed_OPR 10 (INDUCT' args' vars {using = using, insertion = []}) s
+   in timed_OPR 10 (INDUCT' NONE args' vars {using = using, insertion = []}) s
   end
 val INDUCT_CMD = CONTEXTUAL_CMD (fn ctxt =>
          ind_synt (Context.Proof ctxt) -- OPT_VARS -- Scan.optional WITH_CLAUSE []
@@ -3292,7 +3436,8 @@ val INDUCT_CMD = CONTEXTUAL_CMD (fn ctxt =>
               {using = using, insertion = []}
         end ))
 
-val CASE_SPLIT = timed_OPR 10 ooo CASE_SPLIT'
+val CASE_SPLIT = timed_OPR 10 ooo CASE_SPLIT' NONE
+fun CASE_SPLIT_replay ns = timed_OPR 10 ooo CASE_SPLIT' (SOME ns)
 val CASE_SPLIT_CMD = CONTEXTUAL_CMD (fn ctxt =>
          case_synt (Context.Proof ctxt) -- OPT_VARS -- Scan.optional WITH_CLAUSE []
       >> (fn (((no_simp, (insts, opt_rule)), vars), raw_facts) =>
@@ -3306,7 +3451,7 @@ fun CASE_SPLIT'' (args, vars, raw_facts) s =
                  else args @ [Token.eof]
       val (args', _) = case_synt (Context.Proof ctxt) toks
       val facts = Attrib.eval_thms ctxt raw_facts
-   in timed_OPR 10 (CASE_SPLIT' args' vars facts) s
+   in timed_OPR 10 (CASE_SPLIT' NONE args' vars facts) s
   end
 
 
@@ -3444,7 +3589,37 @@ val HAVE_CMD =
    does the same, via the `tl` on `conclude_goal`'s result. *)
 val is_term_marker = can Logic.dest_term
 
-fun gen_HAVE' mkG assumptions shows (ctxt0, HHF (st,items) :: S) =
+(*import: NONE, or SOME required, see HAVE_import.  bindings and noted: the HAVE facts', as
+  noted in ctxt*)
+fun import_concept_facts NONE _ _ ctxt = ctxt
+  | import_concept_facts (SOME required) bindings noted ctxt =
+      let
+        val binding = (case bindings of [b] => b | _ => Binding.empty)
+        val K = Binding.name_of binding
+        fun not_imported () =
+          if required then
+            raise CONCEPT_IMPORT_FAIL
+              ("The concept facts of " ^ quote K ^ " were imported when this proof was recorded, " ^
+                "but cannot be imported in this replay.")
+          else ctxt
+      in
+        (case (Minilang_Concept_Hooks.package ctxt, noted) of
+          (SOME {import_facts, is_concept_fact, ...}, [(_, [th])]) =>
+            let val prop = Thm.prop_of th in
+              if Binding.is_empty binding orelse
+                not (is_concept_fact (Proof_Context.theory_of ctxt) prop) orelse
+                Term.exists_subterm is_Var prop
+              then not_imported ()
+              else
+                (*the context kept also where no copy gets a name, as by use_concept; no check:
+                  the copies hide what they rebind, name by name, as in Isar*)
+                let val (bound, ctxt') = import_facts [(SOME binding, Position.none, th)] ctxt
+                in get_reporter () (Internal (CONCEPT_FACTS_IMPORTED (map #1 bound))); ctxt' end
+            end
+        | _ => not_imported ())
+      end
+
+fun gen_HAVE' import mkG assumptions shows (ctxt0, HHF (st,items) :: S) =
       let
           val s01 = mkG ctxt0
           val ctxt01_raw = Proof.context_of s01
@@ -3457,6 +3632,8 @@ fun gen_HAVE' mkG assumptions shows (ctxt0, HHF (st,items) :: S) =
               |> Variable.set_body false
               |> Proof_Context.augment (Thm.prop_of goal)
               |> Variable.restore_body ctxt01_raw
+              (*the if assumptions, which Specification notes*)
+              |> hand_over (Assumption.local_prems_of ctxt01_raw ctxt0)
 
           val newly_fixed =
             Variable.add_newly_fixed ctxt01 ctxt0 (Thm.prop_of goal) []
@@ -3474,7 +3651,10 @@ fun gen_HAVE' mkG assumptions shows (ctxt0, HHF (st,items) :: S) =
                         |> filter_out (is_term_marker o Thm.prop_of)
                         |> Proof_Context.export ctxt' ctxt0
                         |> unflat (map snd shows)
-                val (lems, ctxt02) = Proof_Context.note_thmss "" (binds ~~ map (fn x => [(x, [])]) lems) ctxt0
+                val (lems, ctxt02) =
+                  note_thmss_handed (binds ~~ map (fn x => [(x, [])]) lems) ctxt0
+                  |-> (fn lems =>
+                        pair lems o import_concept_facts import (map #1 binds) lems)
                 val ctxt03 = Proof_Context.auto_bind_facts (maps (map Thm.prop_of o snd) lems) ctxt02
                 val items' = ([], lems |> map (apsnd (map Thm.prop_of)) |> flatten_facts)
                 val (itemss, ctxt04) = fold_map extend_calc (maps snd lems) ctxt03
@@ -3511,9 +3691,9 @@ fun gen_HAVE' mkG assumptions shows (ctxt0, HHF (st,items) :: S) =
                            print_stack [HHF (st, items')]])
        in (ctxt01, HHF (goal, ([],[])) :: ENDBLK T_END :: MAGIC (CB, PRT, NO_PARAM) :: S)
       end
-  | gen_HAVE' _ _ _ _ = raise BROKEN_INVARIANT
+  | gen_HAVE' _ _ _ _ _ = raise BROKEN_INVARIANT
 
-fun gen_HAVE mkspec fixes assumes shows =
+fun gen_HAVE import mkspec fixes assumes shows =
   timed_OPR 8 (
      TRANSPARENT_INTRO'
   #> (fn (ctxt, SK) =>
@@ -3528,13 +3708,14 @@ fun gen_HAVE mkspec fixes assumes shows =
                      end
         val shows' = map (fn origin as ((B,atts),props) =>
                             if Binding.is_empty B then ((mkB(),atts),props) else origin ) shows
-     in gen_HAVE' (mkspec {verbose = false, long = false, kind = ""} NONE (K I) Binding.empty_atts []
+     in gen_HAVE' import (mkspec {verbose = false, long = false, kind = ""} NONE (K I) Binding.empty_atts []
                   [Element.Fixes fixes, Element.Assumes assumes] (Element.Shows shows))
                   (map (fst o fst) assumes) shows' (ctxt', SK)
     end ))
 
-val HAVE   = gen_HAVE Specification.schematic_theorem_cmd
-val HAVE'' = gen_HAVE Specification.schematic_theorem
+val HAVE   = gen_HAVE NONE Specification.schematic_theorem_cmd
+val HAVE'' = gen_HAVE NONE Specification.schematic_theorem
+fun HAVE_import required = gen_HAVE (SOME required) Specification.schematic_theorem_cmd
 
 val HAVE_CMD =
         Parse_Spec.statement -- Parse_Spec.if_statement -- Parse.for_fixes
@@ -3899,7 +4080,7 @@ fun SPECIALIZE' prep_thms prep_insts prep_slots opt_name raw_rules raw_insts raw
     val facts = prep_slots ctxt raw_facts
                  handle ERROR msg => raise OPR_FAIL (INVALID_OPR, msg)
     val result = if null facts then rule'
-                 else Minilang_Aux.xOF true ctxt facts rule'
+                 else xOF true ctxt (map (Option.map (rpair Position.none)) facts) rule'
                       handle ERROR msg => raise OPR_FAIL (INVALID_OPR, msg)
 
     (* 4. Generate name if not provided *)
@@ -3912,7 +4093,7 @@ fun SPECIALIZE' prep_thms prep_insts prep_slots opt_name raw_rules raw_insts raw
     (* 5. Note the result as a local fact *)
     val lems = elim_conjs ctxt' result
     val ((noted_name, noted_lems), ctxt'') =
-          Proof_Context.note_thms "" (name, [(lems, [])]) ctxt'
+          note_thms_handed (name, [(lems, [])]) ctxt'
     val flattened = flatten_facts [(noted_name, map Thm.prop_of noted_lems)]
   in
     (ctxt'', HHF (st, cat_items ([], flattened) items) :: SK)
@@ -4135,7 +4316,7 @@ fun CONSIDER'i raw_dnf (ctxt0, HHF (st0, items0) :: S) =
                                    |> fold (Variable.bind_term o apsnd (Logic.close_term fixes)) binds
                                    |> Assumption.add_assms export AS
                 val lems'' = binders ~~ map (map (fn X => ([X],[]))) (unflat raw_props lems')
-                val (new_facts, ctxt'3) = Proof_Context.note_thmss "" lems'' ctxt''
+                val (new_facts, ctxt'3) = note_thmss_handed lems'' ctxt''
                 val items_delt = (map (apsnd Term.fastype_of o snd) decls,
                                   new_facts |> map (apsnd (map Thm.prop_of)) |> flatten_facts)
                 val items'3 = items_delt
@@ -4314,7 +4495,7 @@ fun CHAINING_i name_opt thms (ctxt, HHF (st, items) :: SK) =
                           "CHAINING: chain did not resolve to a single theorem"))
 
         val (new_facts, ctxt') =
-          Proof_Context.note_thmss ""
+          note_thmss_handed
             [((Binding.name name, []), [([final], [])])] ctxt0
 
         val new_items =
@@ -4362,7 +4543,7 @@ fun COMPUTE' name term (ctxt, HHF (st, items) :: SK) =
     val lems = elim_conjs ctxt obj_eq
     val binding = (Binding.name name, [])
     val ((noted_name, noted_lems), ctxt') =
-          Proof_Context.note_thms "" (binding, [(lems, [])]) ctxt
+          note_thms_handed (binding, [(lems, [])]) ctxt
     val flattened = flatten_facts [(noted_name, map Thm.prop_of noted_lems)]
   in (ctxt', HHF (st, cat_items ([], flattened) items) :: SK)
   end
@@ -4626,6 +4807,26 @@ fun END_or_NXT' param SH_override ID stack0 =
   end
 
 fun END SH_override = OPR_ID (END' NO_PARAM SH_override)
+
+(*END of an empty AoA Have (CONCEPT_A_MINILANG_PLAN 3.3): where the only goal is directly a
+  concept fact without schematic variables, session Concept's search runs on it once, silently,
+  before END; it proves the goal or leaves it*)
+fun END_concept SH_override s =
+  let
+    val ctxt = context_of s
+    val st = leading_proof_sequent_of s
+    fun search tac =
+      the_default s (try (raw_apply_state "" (K ()) (CONTEXT_TACTIC (SOLVED' (tac ctxt) 1)) NONE) s)
+    val s' =
+      (case Minilang_Concept_Hooks.package ctxt of
+        SOME {is_concept_fact, concept_fact_tac, ...} =>
+          if Thm.nprems_of st = 1 andalso
+            is_concept_fact (Proof_Context.theory_of ctxt) (Thm.prem_of st 1) andalso
+            not (Term.exists_subterm is_Var (Thm.prem_of st 1))
+          then search concept_fact_tac
+          else s
+      | NONE => s)
+  in END SH_override s' end
 fun NXT param SH_override = OPR_ID (NXT' (CASE_NAME param) SH_override)
 fun END_or_NXT param SH_override = OPR_ID (END_or_NXT' (CASE_NAME param) SH_override)
 val END_CMD  = orverride_parser >> END

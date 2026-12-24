@@ -1,0 +1,1404 @@
+instantiation asked for: ?T, ?S
+--------------------------------------------------
+Induction: Prem0 (mon S), Prem1 (mon T), base
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.Prem1
+        goal: mon T
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem1.1` to provide the proof.
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.base.1` to provide the proof.
+--------------------------------------------------
+Prem1 filled
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.1
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.base.1` to provide the proof.
+--------------------------------------------------
+base filled
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.1
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+--------------------------------------------------
+`Have m: mon S` inserted: Prem1 and base keep their names and proofs
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.1
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+    notice:
+      - Due to changes in the proof structure, previous proof step goal 1.Prem0 has been discarded
+--------------------------------------------------
+a step inserted before 1.Prem1.1
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.0A
+            thought: T is R
+            operation: Have
+            statement:
+              english: T is R
+              conclusion: R T
+            name: r
+            proof: empty
+            Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem1.0A.1` to provide the proof for the following goal.
+            pending proof goal:
+              R T
+          - step id: 1.Prem1.1
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+amend failed: injected failure
+steps of 1.Prem1: ['1.Prem1.0A', '1.Prem1.1']; step 1.Prem1.1 in block 1.Prem1, its sub-agent cancelled: False
+--------------------------------------------------
+multi-op amend of `m` rolled back: no notice
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.0A
+            thought: T is R
+            operation: Have
+            statement:
+              english: T is R
+              conclusion: R T
+            name: r
+            proof: empty
+            Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem1.0A.1` to provide the proof for the following goal.
+            pending proof goal:
+              R T
+          - step id: 1.Prem1.1
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+--------------------------------------------------
+`m` deleted: the block Prem0 comes back in front, Prem1 and base keep their proofs
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.1
+            thought: T is R
+            operation: Have
+            statement:
+              english: T is R
+              conclusion: R T
+            name: r
+            proof: empty
+            Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem1.1.1` to provide the proof for the following goal.
+            pending proof goal:
+              R T
+          - step id: 1.Prem1.2
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+--------------------------------------------------
+`Have m: mon S` inserted again
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem1
+        goal: mon T
+        proof:
+          - step id: 1.Prem1.1
+            thought: T is R
+            operation: Have
+            statement:
+              english: T is R
+              conclusion: R T
+            name: r
+            proof: empty
+            Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem1.1.1` to provide the proof for the following goal.
+            pending proof goal:
+              R T
+          - step id: 1.Prem1.2
+            thought: r_mon
+            operation: Inference Rule
+            rule:
+              - r_mon[OF t]: R ?A ⟶ mon ?A
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+    notice:
+      - Due to changes in the proof structure, previous proof step goal 1.Prem0 has been discarded
+--------------------------------------------------
+`m` amended to `mon T`: the proof of Prem1 is dropped with a notice, Prem0 is empty
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.1.1
+                goal: R S
+                proof:
+                  - step id: 1.base.1.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.1.2
+                goal: R T
+                proof:
+                  - step id: 1.base.1.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+    notice:
+      - Due to changes in the proof structure, previous proof step goal 1.Prem1 has been discarded
+--------------------------------------------------
+`Have n: mon S` inserted: both proved, the single case keeps its proof
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+    notice:
+      - Due to changes in the proof structure, previous proof step goal 1.Prem0 has been discarded
+  - step id: 2
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 2.1
+        goal: R S
+        proof:
+          - step id: 2.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 2.2
+        goal: R T
+        proof:
+          - step id: 2.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+a step inserted in the single case
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+  - step id: 1A
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `1A.1` to provide the proof for the following goal.
+    pending proof goal:
+      R S
+  - step id: 2
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 2.1
+        goal: R S
+        proof:
+          - step id: 2.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 2.2
+        goal: R T
+        proof:
+          - step id: 2.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+its proof
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+  - step id: 1A
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 1A.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 2
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 2.1
+        goal: R S
+        proof:
+          - step id: 2.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 2.2
+        goal: R T
+        proof:
+          - step id: 2.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+`n` deleted: the premise blocks come back, base with the steps after the induction
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.base
+        premises:
+          - base.hyps: R S
+          - hb: R S
+        goal: c ∈ car⇘S⇙ ∨ c ∈ car⇘T⇙
+        proof:
+          - step id: 1.base.1
+            thought: S is R
+            operation: Have
+            statement:
+              english: S is R
+              conclusion: R S
+            name: r2
+            proof:
+              - step id: 1.base.1.1
+                thought: hb
+                operation: Inference Rule
+                rule:
+                  - hb: R S
+          - step id: 1.base.2
+            thought: c in car S or car T
+            operation: Inference Rule
+            rule:
+              - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+            derived subgoals:
+              - goal id: 1.base.2.1
+                goal: R S
+                proof:
+                  - step id: 1.base.2.1.1
+                    operation: Inference Rule
+                    rule:
+                      - hb: R S
+                    derived goal:
+                      True
+              - goal id: 1.base.2.2
+                goal: R T
+                proof:
+                  - step id: 1.base.2.2.1
+                    operation: Inference Rule
+                    rule:
+                      - t: R T
+--------------------------------------------------
+`Have n: mon S` inserted again: the steps follow the induction again
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+    notice:
+      - Due to changes in the proof structure, previous proof step goal 1.Prem0 has been discarded
+  - step id: 2
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 2.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 3
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 3.1
+        goal: R S
+        proof:
+          - step id: 3.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 3.2
+        goal: R T
+        proof:
+          - step id: 3.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+amend failed: injected failure
+steps of the proof: ['0A', '0B', '1', '2', '3']; step 2 in block , its sub-agent cancelled: False
+--------------------------------------------------
+multi-op amend of `n` rolled back: no notice
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+  - step id: 2
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 2.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 3
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 3.1
+        goal: R S
+        proof:
+          - step id: 3.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 3.2
+        goal: R T
+        proof:
+          - step id: 3.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+multi-op amend of `n`: the steps after the induction stay
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon T
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 0C
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: k
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+    notice:
+      - Due to changes in the proof structure, previous proof step goal 1.Prem0 has been discarded
+  - step id: 2
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 2.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 3
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 3.1
+        goal: R S
+        proof:
+          - step id: 3.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 3.2
+        goal: R T
+        proof:
+          - step id: 3.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+m proved
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof:
+      - step id: 0A.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF t]: R ?A ⟶ mon ?A
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0B.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 0C
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: k
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+  - step id: 2
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 2.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 3
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 3.1
+        goal: R S
+        proof:
+          - step id: 3.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 3.2
+        goal: R T
+        proof:
+          - step id: 3.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+n proved
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof:
+      - step id: 0A.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF t]: R ?A ⟶ mon ?A
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof:
+      - step id: 0B.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF s]: R ?A ⟶ mon ?A
+  - step id: 0C
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: k
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+  - step id: 2
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 2.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 3
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 3.1
+        goal: R S
+        proof:
+          - step id: 3.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 3.2
+        goal: R T
+        proof:
+          - step id: 3.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+--------------------------------------------------
+k proved
+--------------------------------------------------
+variables:
+  - T: 'a mon
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - s: R S
+  - t: R T
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙ ∨ x ∈ car⇘T⇙
+proof:
+  - step id: 0A
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: m
+    proof:
+      - step id: 0A.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF t]: R ?A ⟶ mon ?A
+  - step id: 0B
+    thought: S is a mon
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: n
+    proof:
+      - step id: 0B.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF s]: R ?A ⟶ mon ?A
+  - step id: 0C
+    thought: T is a mon
+    operation: Have
+    statement:
+      english: T is a mon
+      conclusion: mon T
+    name: k
+    proof:
+      - step id: 0C.1
+        thought: r_mon
+        operation: Inference Rule
+        rule:
+          - r_mon[OF t]: R ?A ⟶ mon ?A
+  - step id: 1
+    thought: two concept premises
+    operation: Induction
+    target term: x
+    assuming premises:
+      - base.hyps: R S
+      - hb: R S
+  - step id: 2
+    thought: S is R
+    operation: Have
+    statement:
+      english: S is R
+      conclusion: R S
+    name: r2
+    proof:
+      - step id: 2.1
+        thought: hb
+        operation: Inference Rule
+        rule:
+          - hb: R S
+  - step id: 3
+    thought: c in car S or car T
+    operation: Inference Rule
+    rule:
+      - c_in: R ?A ⟶ R ?B ⟶ c ∈ car⇘?A⇙ ∨ c ∈ car⇘?B⇙
+    derived subgoals:
+      - goal id: 3.1
+        goal: R S
+        proof:
+          - step id: 3.1.1
+            operation: Inference Rule
+            rule:
+              - hb: R S
+            derived goal:
+              True
+      - goal id: 3.2
+        goal: R T
+        proof:
+          - step id: 3.2.1
+            operation: Inference Rule
+            rule:
+              - t: R T
+unfinished: 0
+assembled: CONCEPT_IMPORT(True), RULE, END, CONCEPT_IMPORT(True), RULE, END, CONCEPT_IMPORT(True), RULE, END, CONCEPT_PREMISES([2, 1]), BIND_CASE, HAVE, RULE, END, RULE, RULE, NEXT, RULE, END

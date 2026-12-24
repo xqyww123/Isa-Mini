@@ -200,7 +200,7 @@ def _where_variable(name: str) -> str:
 
 # The clauses below return the *bracket-less* attribute text; `_fact_suffix`
 # assembles the non-empty ones into a SINGLE comma-separated `[...]` group.
-# Display uses `where`/`OF`/`symmetric`; `for_pack=True` emits `xwhere`/`xOF`/
+# Display uses `where`/`OF`/`symmetric`; `for_pack=True` emits `xwhere`/`Minilang.xOF`/
 # `xsymmetric` for `read_fact`'s `Parse.thm`, which accepts only one attribute
 # bracket group (`Scan.optional attribs`, no `Scan.repeat`) — merging into a
 # single `[...]` preserves the where→OF→symmetric order.
@@ -234,7 +234,9 @@ def _of_clause(fact: Fact, *, for_pack: bool = False) -> str:
             of_parts.append("_")
         else:
             of_parts.append(item["name"] + _fact_suffix(item, for_pack=for_pack))
-    keyword = "xOF" if for_pack else "OF"
+    # Minilang's own xOF by its long name: a theory with session Concept has another
+    # attribute xOF (CONCEPT_A_MINILANG_PLAN 4.2)
+    keyword = "Minilang.xOF" if for_pack else "OF"
     return keyword + " " + " ".join(of_parts)
 
 def _symmetric_clause(fact: Fact, *, for_pack: bool = False) -> str:
@@ -1539,6 +1541,24 @@ class FACT_PRF_Msg(Message):
         self.method = method
         self.times_ms = times_ms
 
+class Concept_Facts_Imported_Msg(Message):
+    """A Have imported the concept facts of its result, reported at its closing
+    step with the names it bound, possibly none.  `Have.assembled_beginning_opr`
+    records that the import happened; a replay must import
+    (CONCEPT_A_MINILANG_PLAN 3.4)."""
+    def __init__(self, names: Sequence[str]):
+        super().__init__()
+        self.names = list(names)
+
+class Concept_Premises_Proved_Msg(Message):
+    """The concept premises in front of a CaseSplit's or Induction's cases that
+    session Concept's search proved, numbered among its new subgoals, in
+    descending order.  `CaseSplit_Like.assembled_beginning_opr` records them; a
+    replay proves exactly these (CONCEPT_A_MINILANG_PLAN 3.6)."""
+    def __init__(self, numbers: Sequence[int]):
+        super().__init__()
+        self.numbers = tuple(numbers)
+
 class Tactic_Times_Msg(Message):
     """The (thread CPU ms, wall ms) of a LIVE Tactic's run, standard-machine
     time as the ML side measures it.  `Tactic.assembled_beginning_opr` packs
@@ -1608,6 +1628,10 @@ def unpack_message(data, user_cls: 'type[UserNode] | None') -> Message:
             return Tactic_Times_Msg((cpu_ms, wall_ms))
         case (23, names):
             return Used_Lemmas_Msg(names)
+        case (24, numbers):
+            return Concept_Premises_Proved_Msg([int(n) for n in numbers])
+        case (25, names):
+            return Concept_Facts_Imported_Msg([str(n) for n in names])
         case (21, x):
             if user_cls is None:
                 raise InternalError(f"BUG: a message of a user operation arrived for a built-in step: {data}")
@@ -1788,6 +1812,11 @@ class Minilang_Operation(NamedTuple):
     def END() -> 'Minilang_Operation':
         return Minilang_Operation("END", [])
     @staticmethod
+    def CONCEPT_END() -> 'Minilang_Operation':
+        """END of an empty Have, after session Concept's search on its goal
+        (CONCEPT_A_MINILANG_PLAN 3.3)."""
+        return Minilang_Operation("CONCEPT_END", [])
+    @staticmethod
     def HAVE(name: xname, fixes: 'list[tuple[xname, xtyp | None]]',
              assumes: 'list[tuple[xname | None, xterm]]',
              conclusion: xterm, auto_apply: bool) -> 'Minilang_Operation':
@@ -1847,6 +1876,17 @@ class Minilang_Operation(NamedTuple):
         return Minilang_Operation("TACTIC", (
             tactic_full, ascii_of_unicode(arguments), [r.pack() for r in fact_refs],
             _pack_post_insts(insts), recorded_times))
+    @staticmethod
+    def CONCEPT_PREMISES(numbers: Sequence[int], opr: 'Minilang_Operation') -> 'Minilang_Operation':
+        """A CASE_SPLIT or INDUCT with the concept premises its live run proved
+        (Concept_Premises_Proved_Msg); only an assembled op carries them."""
+        return Minilang_Operation("CONCEPT_PREMISES", (list(numbers), opr.pack()))
+    @staticmethod
+    def CONCEPT_IMPORT(required: bool, opr: 'Minilang_Operation') -> 'Minilang_Operation':
+        """A HAVE that imports the concept facts of its result under its name:
+        `required` False in a live run, True assembled where the import happened
+        (Concept_Facts_Imported_Msg), which a replay must repeat."""
+        return Minilang_Operation("CONCEPT_IMPORT", (required, opr.pack()))
     @staticmethod
     def CHAINING(name: xname, fact_refs: 'list[IsabelleFact]') -> 'Minilang_Operation':
         # The ML side turns `name` into a real binding (Binding.name), so an
@@ -5460,8 +5500,13 @@ class Node(ABC):
             # index. Only the restored list tells us which nodes really left.
             kept = {id(node) for node in parent.sub_nodes}
             for node in detached:
-                if id(node) not in kept:
-                    await node.discard()
+                if id(node) in kept or (node.parent is not None
+                                        and any(c is node for c in node.parent.sub_nodes)):
+                    continue
+                # steps a salvage lent it are back with their old parents
+                if isinstance(node, NonLeaf_Node):
+                    node.sub_nodes[:] = [c for c in node.sub_nodes if c.parent is node]
+                await node.discard()
 
         async def rollback(refresh: bool) -> None:
             await restore_tree()
@@ -5642,18 +5687,32 @@ class _RefreshDrop(NamedTuple):
     owner: 'NonLeaf_Node'
     start: int
     removed: list[Node]
-    opening: tuple[bool, int] | None
+    layout: tuple | None
+    # the removed nodes whose proofs are salvaged, left out of the discard notice
+    salvaged: tuple[Node, ...] = ()
+    # each salvaged step, which its new parent reuses and renumbers, with its old parent,
+    # local step and auto-Intro mark
+    lent: tuple[tuple[Node, 'Node | None', str, bool], ...] = ()
 
     def undo(self) -> list[Node]:
         added = self.owner.sub_nodes[self.start:]
         self.owner.sub_nodes[self.start:] = self.removed
-        if self.opening is not None and isinstance(self.owner, SubgoalMaker):
-            self.owner._opened_closing_block, self.owner._opened_count = self.opening
+        if self.layout is not None and isinstance(self.owner, SubgoalMaker):
+            self.owner._restore_layout(self.layout)
+        # the salvaged steps go back as they were
+        for node, parent, local_step, auto_intro in self.lent:
+            node.parent, node.local_step = parent, local_step
+            node._has_considered_auto_intro = auto_intro
+        for node, *_ in self.lent:
+            node._recompute_id()
         return added
 
     async def commit(self) -> None:
         if self.removed:
-            self.owner._warn_discarded_nodes(self.removed, Warning.Position.FOOTER)
+            kept = {id(n) for n in self.salvaged}
+            discarded = [n for n in self.removed if id(n) not in kept]
+            if discarded:
+                self.owner._warn_discarded_nodes(discarded, Warning.Position.FOOTER)
             for node in self.removed:
                 await node.aclose_all_subagents()
 
@@ -5776,8 +5835,14 @@ class NonLeaf_Node(Node):
         # across every edit. SubgoalMaker and Root override to a constant.
         tail = self.sub_nodes[-1] if self.sub_nodes else None
         return not (tail is not None and tail._closes_my_parent())
-    async def _drop_tail(self, start: int, opening: tuple[bool, int] | None = None) -> None:
-        drop = _RefreshDrop(self, start, self.sub_nodes[start:], opening)
+    async def _drop_tail(self, start: int, layout: tuple | None = None,
+                         salvaged: Sequence[Node] = ()) -> None:
+        # a salvaged GoalNode lends its proof steps; any other salvaged node, itself
+        lent = [step for node in salvaged
+                for step in (node.sub_nodes if isinstance(node, GoalNode) else [node])]
+        drop = _RefreshDrop(self, start, self.sub_nodes[start:], layout, tuple(salvaged),
+                            tuple((n, n.parent, n.local_step, n._has_considered_auto_intro)
+                                  for n in lent))
         del self.sub_nodes[start:]
         pending = _amend_drops.get()
         if pending is None:
@@ -5785,13 +5850,13 @@ class NonLeaf_Node(Node):
         else:
             pending.append(drop)
 
-    async def _truncate_siblings_after(self, child: Node) -> None:
+    async def _truncate_siblings_after(self, child: Node, salvaged: 'Sequence[Node]' = ()) -> None:
         # Drop the siblings AFTER `child` once `child` opened a subgoal block;
-        # they are meaningless. Does NOT mark the parent closed — `opening()`
-        # derives that from `child` being the live tail (see `opening`).
+        # they are meaningless, but for those `child` salvaged. Does NOT mark the
+        # parent closed — `opening()` derives that from `child` being the live tail.
         for i, c in enumerate(self.sub_nodes):
             if c is child:
-                await self._drop_tail(i + 1)
+                await self._drop_tail(i + 1, None, salvaged)
                 return
         raise InternalError("The target node is not my children")
     async def _refresh_footer(self) -> FailureReason | None:
@@ -6417,6 +6482,9 @@ class StdBlock(NonLeaf_Node):
     @abstractmethod
     def _print_header(self, indent: int, file: MyIO, show_warnings: bool = False) -> None:
         ...
+    def _closed_without_steps(self) -> bool:
+        """Whether the ending op closed this block with no proof step (Have, 3.3)."""
+        return False
     def has_pending_goal(self) -> bool:
         """Whether this goal node still has unproven proof obligations.
         Returns False when state is uninitialized, has no goals,
@@ -6510,7 +6578,7 @@ class StdBlock(NonLeaf_Node):
                 file.write(":\n")
                 for step in self.sub_nodes:
                     step.print(child_indent, file, update_line, show_warnings=show_warnings)
-            elif self.opening():
+            elif self.opening() and not self._closed_without_steps():
                 # "<title>: empty" means "this block is open and awaiting your
                 # proof" -- which is exactly what `opening()` says. A block that
                 # is NOT opening (every SubgoalMaker: Define on the auto-prove
@@ -7203,18 +7271,37 @@ class SubgoalMaker(GoalContainer, StdBlock):
             return node
         return Parsed_Opr(cls=type(node), factory=factory, raw={})
 
+    def _salvage_proofs(self, nodes: 'Sequence[Node]',
+                        key: 'Callable[[GoalNode], str | None]' = lambda gn: f"{PREFIX_OLD}{gn.local_step}"
+                        ) -> 'list[Node]':
+        """Keep the proofs of the GoalNodes among `nodes` as supplied proofs, each
+        under `key` (default: `PREFIX_OLD` and its case name; None: not kept, nor
+        one whose key is taken); the GoalNodes kept."""
+        kept: list[Node] = []
+        for gn in nodes:
+            if not (isinstance(gn, GoalNode) and (gn.sub_nodes or gn.premise_name)):
+                continue
+            k = key(gn)
+            if k is not None and self._keep_proof(k, gn.case_vars, gn.sub_nodes, gn.premise_name):
+                kept.append(gn)
+        return kept
+    def _keep_proof(self, key: str, case_vars: 'list[Var] | None', steps: 'Sequence[Node]',
+                    premise_name: 'str | None') -> bool:
+        """Keep `steps`, with the case's variable names and premise name, as the supplied
+        proof under `key`, unless the key is taken."""
+        if self._supplied_proofs and key in self._supplied_proofs:
+            return False
+        if self._supplied_proofs is None:
+            self._supplied_proofs = {}
+        self._supplied_proofs[key] = _SuppliedProof(
+            [v for v, _ in case_vars] if case_vars else None,
+            [self._node_to_parsed_opr(n) for n in steps], premise_name)
+        return True
+
     async def _amend_from(self, old: 'Node') -> None:
         await Node._amend_from(self, old)
         if isinstance(old, type(self)) and isinstance(old, NonLeaf_Node):
-            if self._supplied_proofs is None:
-                self._supplied_proofs = {}
-            for gn in old.sub_nodes:
-                if isinstance(gn, GoalNode) and (gn.sub_nodes or gn.premise_name):
-                    self._supplied_proofs[f"{PREFIX_OLD}{gn.local_step}"] = _SuppliedProof(
-                        [v for v, _ in gn.case_vars] if gn.case_vars else None,
-                        [self._node_to_parsed_opr(n) for n in gn.sub_nodes], gn.premise_name)
-            if not self._supplied_proofs:
-                self._supplied_proofs = None
+            self._salvage_proofs(old.sub_nodes)
             # The old case GoalNode objects leave the tree (only their proof
             # *bodies* are salvaged into `_supplied_proofs`, as parsed oprs). Close
             # any sub-agent parked inside them before they go, or it orphans. This
@@ -7505,49 +7592,71 @@ class SubgoalMaker(GoalContainer, StdBlock):
         if not s0.initialized():
             raise InternalError("The state after beginning is not initialized, meaning the node is not refreshed")
         decision = self._should_open_proof_block(s0)
-        old_opening = ((self._opened_closing_block, self._opened_count)
-                       if _amend_drops.get() is not None else None)
+        old_layout = self._layout() if _amend_drops.get() is not None else None
         if decision != _OpenSubgoalBlock.NO:
             goals_count = s0.new_subgoals_count or 0
-            # Latch the parent-closing decision on BOTH the reuse and regenerate
-            # paths — this assignment MUST stay ABOVE the if/else: `opening()`
-            # derives my parent's closed-ness from these fields, so the reuse
-            # `pass` path must set them too, or a re-refresh (e.g. amend)
-            # would wrongly leave the parent open. (canary: CaseSplit_AmendReconcile_ExactMatch)
-            self._opened_closing_block = (decision == _OpenSubgoalBlock.YES_AND_CLOSE_PARENT_BLOCK)
-            self._opened_count = goals_count if self._opened_closing_block else 0
             # TODO: try to reuse the existing subnodes instead of discarding them.
-            if not self._first_time and goals_count == len(self.sub_nodes):
-                pass
-            else:
-                self._on_regenerating_goals(goals_count)
-                if (decision == _OpenSubgoalBlock.YES_AND_CLOSE_PARENT_BLOCK
-                        and self.parent is not None):
-                    await self.parent._truncate_siblings_after(self)
-                await self._drop_tail(0, old_opening)
-                # Guard the clone: it allocates a fresh NAMED state in the Isabelle
-                # state table, freed only by `reset()`. With `goals_count == 0` the
-                # loop never attaches it to a GoalNode, so an unguarded clone leaks
-                # one state per refresh. Only `Interpret_Locale` reaches here with 0
-                # goals -- it opens its block unconditionally, because the block's
-                # END is what registers the interpretation; every other SubgoalMaker
-                # has at least one goal whenever it opens one.
-                if goals_count > 0:
+            reuse = (not self._first_time and goals_count == len(self.sub_nodes)
+                     and self._keeps_goal_nodes(s0))
+            # The new GoalNodes are built first, so that the salvage knows their cases;
+            # an error while building them is raised after those built so far are in
+            # place, as when they were built in place.
+            # Guard the clone: it allocates a fresh NAMED state in the Isabelle
+            # state table, freed only by `reset()`. With `goals_count == 0` the
+            # loop never attaches it to a GoalNode, so an unguarded clone leaks
+            # one state per refresh. Only `Interpret_Locale` reaches here with 0
+            # goals -- it opens its block unconditionally, because the block's
+            # END is what registers the interpretation; every other SubgoalMaker
+            # has at least one goal whenever it opens one.
+            fresh: list[Node] = []
+            too_deep = False
+            build_error: BaseException | None = None
+            if not reuse and goals_count > 0:
+                try:
                     ml_state = await s0.clone(None)
                     for i in range(goals_count):
                         try:
-                            new_node = self._new_goal_node(i, ml_state)
+                            fresh.append(self._new_goal_node(i, ml_state))
                         except ProofTreeTooDeep:
-                            the_session()._depth_limit_exceeded = True
-                            return FailureReason("Proof tree depth exceeds the limit")
-                        self.sub_nodes.append(new_node)
+                            too_deep = True
+                            break
                         if i < goals_count - 1:
                             ml_state = await ml_state.sorry_next(None, None)
+                except BaseException as err:
+                    build_error = err
+            # Latch the parent-closing decision on BOTH the reuse and regenerate
+            # paths: `opening()` derives my parent's closed-ness from these fields,
+            # so the reuse path must set them too, or a re-refresh (e.g. amend)
+            # would wrongly leave the parent open. (canary: CaseSplit_AmendReconcile_ExactMatch)
+            self._opened_closing_block = (decision == _OpenSubgoalBlock.YES_AND_CLOSE_PARENT_BLOCK)
+            self._opened_count = goals_count if self._opened_closing_block else 0
+            if not reuse:
+                cases = {gn.local_step for gn in fresh}
+                salvaged = self._salvage_goal_nodes(s0, cases)
+                closes_parent = self._opened_closing_block and self.parent is not None
+                continuation = self._salvage_continuation(s0, cases) if closes_parent else []
+                self._on_regenerating_goals(goals_count)
+                if closes_parent:
+                    assert self.parent is not None
+                    await self.parent._truncate_siblings_after(self, continuation)
+                await self._drop_tail(0, old_layout, salvaged)
+                self.sub_nodes.extend(fresh)
+                if build_error is not None:
+                    raise build_error
+                if too_deep:
+                    the_session()._depth_limit_exceeded = True
+                    return FailureReason("Proof tree depth exceeds the limit")
         else:
             self._opened_closing_block = False
             self._opened_count = 0
             if self.sub_nodes:
-                await self._drop_tail(0, old_opening)
+                # s0 is the first GoalNode's state: keep it as the after-beginning
+                # state before the GoalNode goes, and forget its case
+                splice = self._splice_goal()
+                salvaged = self._salvage_goal_nodes(s0, {splice[0]} if splice else set())
+                await s0.clone(self._state_before_ending_)
+                self._on_regenerating_goals(0)
+                await self._drop_tail(0, old_layout, salvaged)
             # opening() is derived from the live tail, so a no-block refresh
             # needs no explicit parent re-open: clearing _opened_closing_block
             # (above) makes my parent read open automatically.
@@ -7556,6 +7665,23 @@ class SubgoalMaker(GoalContainer, StdBlock):
         if self._supplied_proofs:
             await self._orchestrate_proofs()
         return None
+    def _salvage_goal_nodes(self, s0: 'Minilang_State', cases: 'set[str]') -> 'list[Node]':
+        """Before the GoalNodes are regenerated into `cases`: those whose proofs are kept,
+        as supplied proofs under their case names. Default: none."""
+        return []
+    def _salvage_continuation(self, s0: 'Minilang_State', cases: 'set[str]') -> 'list[Node]':
+        """Before the GoalNodes of `cases` close my parent: the steps after me that are
+        kept, as the supplied proof of one of them. Default: none."""
+        return []
+    def _keeps_goal_nodes(self, s0: 'Minilang_State') -> bool:
+        """Whether the GoalNodes of the last run stand for the goals of this one,
+        given as many."""
+        return True
+    def _layout(self) -> tuple:
+        """What a rolled-back refresh restores besides the GoalNodes."""
+        return (self._opened_closing_block, self._opened_count)
+    def _restore_layout(self, layout: tuple) -> None:
+        self._opened_closing_block, self._opened_count = layout
     def _id_of_openning_prf_to_fill(self) -> step | None:
         return None
     def opening(self) -> bool:
@@ -7582,6 +7708,52 @@ class CaseSplit_Like(SubgoalMaker):
     _probes_post_insts: ClassVar[bool] = True
     def beginning_opr(self) -> 'Minilang_Operation | FailureReason':
         return self._beginning_opr_with_insts(self._post_insts)
+    def proved_concept_premises(self, state: 'Minilang_State | None' = None) -> tuple[int, ...]:
+        """The concept premises the run of the beginning op into `state` (default:
+        the after-beginning state) proved."""
+        state = self._state_after_beginning() if state is None else state
+        return next((m.numbers for m in reversed(state.messages)
+                     if isinstance(m, Concept_Premises_Proved_Msg)), ())
+    def _layout(self) -> tuple:
+        # with the single case that `_on_regenerating_goals` clears
+        return (super()._layout(), self._last_proved_concept_premises,
+                (self.case_name, self.premise_name, self.case_vars, self.case_tvars, self.case_hyps))
+    def _restore_layout(self, layout: tuple) -> None:
+        base, self._last_proved_concept_premises, case = layout
+        (self.case_name, self.premise_name, self.case_vars, self.case_tvars, self.case_hyps) = case
+        super()._restore_layout(base)
+    def _keeps_goal_nodes(self, s0: 'Minilang_State') -> bool:
+        # other proved concept premises leave other premise blocks, also as many
+        # (CONCEPT_A_MINILANG_PLAN 3.6)
+        return self.proved_concept_premises(s0) == self._last_proved_concept_premises
+    def _salvage_goal_nodes(self, s0: 'Minilang_State', cases: 'set[str]') -> 'list[Node]':
+        # other concept premises proved by the same rule: a premise block keeps its name
+        # (CONCEPT_A_MINILANG_PLAN 3.6), so each proof goes back to the block of that name;
+        # one whose block is gone is dropped
+        if self._keeps_goal_nodes(s0):
+            return []
+        return self._salvage_proofs(
+            self.sub_nodes, lambda gn: gn.local_step if gn.local_step in cases else None)
+    def _salvage_continuation(self, s0: 'Minilang_State', cases: 'set[str]') -> 'list[Node]':
+        # the single case of the last run, its proof after me, goes to the block of its
+        # name when other concept premises are proved (CONCEPT_A_MINILANG_PLAN 3.6); a new
+        # node has no case name
+        if (self.sub_nodes or self.case_name not in cases
+                or self._keeps_goal_nodes(s0) or self.parent is None):
+            return []
+        siblings = self.parent.sub_nodes
+        steps = siblings[next(i for i, c in enumerate(siblings) if c is self) + 1:]
+        if (steps or self.premise_name) and self._keep_proof(
+                self.case_name, self.case_vars, steps, self.premise_name):
+            return steps
+        return []
+    def assembled_beginning_opr(self) -> 'Minilang_Operation | FailureReason':
+        # a record without proved concept premises stays as before
+        opr = self.beginning_opr()
+        proved = self.proved_concept_premises()
+        if isinstance(opr, FailureReason) or not proved:
+            return opr
+        return Minilang_Operation.CONCEPT_PREMISES(proved, opr)
     # Subclass-specific "kind" label — overridden on CaseSplit / Induction.
     # Used by `_rematch` when building `Interaction_MapCase`.  Named
     # `_case_kind` (not `_kind`) to avoid shadowing Node's instance-level
@@ -7611,6 +7783,7 @@ class CaseSplit_Like(SubgoalMaker):
         self._explicit_rule_name: str | None = None
         self._resolved_rule_str = None
         self._rule_resolved = False
+        self._last_proved_concept_premises: tuple[int, ...] = ()
         # quickview dedup: remember what case_vars / case_hyps we last
         # printed so we don't repeat them on every re-render unless
         # they actually changed (mirrors Intro's `_prev_bindings`).
@@ -7906,6 +8079,7 @@ class CaseSplit_Like(SubgoalMaker):
         if fail is not None:
             return fail
         state = self._state_after_beginning()
+        self._last_proved_concept_premises = self.proved_concept_premises(state)
         pending, self._pending_splice = self._pending_splice, None
         inherited, self._inherited_case = self._inherited_case, None
         single = not self.sub_nodes
@@ -8080,6 +8254,7 @@ class CaseSplit_Like(SubgoalMaker):
         self.case_name = None
         self.premise_name = None
         self.case_vars = None
+        self.case_tvars = None
         self.case_hyps = None
     
 
@@ -10329,6 +10504,8 @@ class Have(StdBlock):
         # _attach_proof on first refresh.
         self._proof: 'proof | None' = parsed_proof
         the_session().shown_HAVE_fact_names.setdefault(self.name, [])
+        # AoA_auto_use_concept, fixed for the call; assembly runs outside the session
+        self._use_concept = the_session().runtime.auto_use_concept
     def quickview_title(self) -> str:
         return f"Have {self.name}"
     def quickview(self, indent: int, file: MyIO) -> int:
@@ -10397,12 +10574,22 @@ class Have(StdBlock):
             file.write("auto_apply: true\n")
         self._print_evaluation_status(indent, file)
         if show_warnings: self._print_warnings(indent, file, [Warning.Position.HEADER])
-    def beginning_opr(self) -> Minilang_Operation | None:
+    def _have_opr(self) -> Minilang_Operation:
         fixes = [(v["name"], v.get("type")) for v in self._input_for_any]
         assumes: list[tuple[str | None, str]] = [(p["name"], p["term"]) for p in self._input_premises]
         return Minilang_Operation.HAVE(
             self.name, fixes, assumes,
             self.statement['conclusion'], self.auto_apply)
+    def beginning_opr(self) -> Minilang_Operation | None:
+        # AoA_auto_use_concept: import the concept facts of the result, where it is one
+        if self._use_concept:
+            return Minilang_Operation.CONCEPT_IMPORT(False, self._have_opr())
+        return self._have_opr()
+    def assembled_beginning_opr(self) -> Minilang_Operation | None:
+        # where the live run imported, a replay must import; elsewhere a plain HAVE
+        if any(isinstance(m, Concept_Facts_Imported_Msg) for m in self.resulting_state().messages):
+            return Minilang_Operation.CONCEPT_IMPORT(True, self._have_opr())
+        return self._have_opr()
     async def _refresh_the_beginning_opr(self) -> 'FailureReason | None':
         fail = await super()._refresh_the_beginning_opr()
         if fail is not None:
@@ -10418,6 +10605,18 @@ class Have(StdBlock):
         extra = [(n, t) for n, t in implicit_for_any if n.unicode not in user_names]
         self.for_any = user_for_any + extra
         return await self._attach_proof(auto_intro=True)
+    def ending_opr(self) -> Minilang_Operation | None:
+        # AoA_auto_use_concept: an empty Have tries session Concept's search on its goal
+        if not self.sub_nodes and self._use_concept:
+            return Minilang_Operation.CONCEPT_END()
+        return Minilang_Operation.END()
+    def _closed_without_steps(self) -> bool:
+        # END alone closes only a True goal: a real one closed with no step was closed by
+        # session Concept's search in CONCEPT_END (CONCEPT_A_MINILANG_PLAN 3.3)
+        return (not self.sub_nodes and self.status.status == EvaluationStatus.Status.SUCCESS
+                and self._body_subnodes_succeeded and super().has_pending_goal())
+    def has_pending_goal(self) -> bool:
+        return not self._closed_without_steps() and super().has_pending_goal()
     def _beginning_opr_err_msgs(self, err : IsabelleError) -> FailureReason:
         return FailureReason(f"Fail to claim the intermediate subgoal because: {"\n".join(err.errors)}")
     def _child_refresh_failure_err_msgs(self, child : Node) -> FailureReason:
@@ -12904,6 +13103,11 @@ class Runtime:
         # error path, where an extra RPC round-trip is exactly what should not be
         # attempted. Defaults False -- the safe, non-host-killing behaviour.
         self.debug: bool = False
+        # Isabelle's AoA_enable_locale and AoA_auto_use_concept (the latter false
+        # where the theory lacks the interface Concept.minilang), set once by the
+        # RPC entry point (CONCEPT_A_MINILANG_PLAN 3.1).
+        self.enable_locale: bool = True
+        self.auto_use_concept: bool = False
         self.age: int = 0
         self.setup_rewriting_counter: int = 0
         self.fact_name_counter: int = 0
@@ -13011,12 +13215,15 @@ class Runtime:
     @property
     def operations(self) -> 'dict[str, OperationMeta]':
         """The call's operation table (docs/USER_OPERATIONS.md, section 5.2):
-        the built-in operations, then Tactic iff the whitelist is non-empty
-        (docs/TACTIC_DESIGN.md), then the call's user operations in the order
-        given.  Parse_Nodes accepts exactly these, and _tool_schemas_for builds
-        the call's `edit` schema from them.  Derived from the two inputs, so
-        the order and Tactic's presence cannot be out of step with them."""
-        return {**BUILTIN_OPERATIONS,
+        the built-in operations (Interpret_Locale only if enable_locale), then
+        Tactic iff the whitelist is non-empty (docs/TACTIC_DESIGN.md), then the
+        call's user operations in the order given.  Parse_Nodes accepts exactly
+        these, and _tool_schemas_for builds the call's `edit` schema from them.
+        Derived from its inputs, so the order and the presence of Tactic and
+        Interpret_Locale cannot be out of step with them."""
+        builtins = (BUILTIN_OPERATIONS if self.enable_locale else
+                    {k: v for k, v in BUILTIN_OPERATIONS.items() if k != "Interpret_Locale"})
+        return {**builtins,
                 **({"Tactic": OPERATION_REGISTRY["Tactic"]} if self.tactics else {}),
                 **self._user_operations}
 

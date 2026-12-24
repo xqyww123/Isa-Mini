@@ -36,6 +36,8 @@ datatype ('term, 'thm, 'fact) command =
   | NEXT_OR_END of ('term, 'fact) extended_fact list (*add lemmas*) * Minilang.opt_var_names
   | NEXT     of ('term, 'fact) extended_fact list (*add lemmas*) * Minilang.opt_var_names
   | END      of ('term, 'fact) extended_fact list (*add lemmas*)
+  | CONCEPT_END of ('term, 'fact) extended_fact list
+      (*END of an empty Have, after session Concept's search on its goal (Minilang.END_concept)*)
   | BRANCH   of (string option * string) list
   | HAVE     of string (*name*)
              * (string * string option) list (*fixes: var_name × type_string_opt*)
@@ -98,6 +100,14 @@ datatype ('term, 'thm, 'fact) command =
            * (string * string) list list          (*post-rule schematic instantiation rounds, as RULE*)
            * Phi_Proof_Store.times option         (*standard-machine times of the live run;
                                                     NONE until assembled (docs/TACTIC_DESIGN.md)*)
+  | CONCEPT_PREMISES of int list * ('term, 'thm, 'fact) command
+      (*a CASE_SPLIT or INDUCT assembled with the concept premises in front of its cases that
+        session Concept's search proved in the live run (Minilang.CONCEPT_PREMISES_PROVED);
+        a replay proves exactly these*)
+  | CONCEPT_IMPORT of bool * ('term, 'thm, 'fact) command
+      (*a HAVE that imports the concept facts of its result under its name, as
+        Minilang.HAVE_import: false in a live run, which imports where the result is a concept
+        fact; true assembled where it did (Minilang.CONCEPT_FACTS_IMPORTED), a replay must import*)
 
 type xcmd = (string, string, string) command
 type icmd = (term, thm, Facts.ref * Token.src list) command
@@ -244,6 +254,8 @@ datatype ('term, 'thm, 'fact) command =
   | NEXT_OR_END of ('term, 'fact) extended_fact list (*add lemmas*) * Minilang.opt_var_names
   | NEXT     of ('term, 'fact) extended_fact list (*add lemmas*) * Minilang.opt_var_names
   | END      of ('term, 'fact) extended_fact list (*add lemmas*)
+  | CONCEPT_END of ('term, 'fact) extended_fact list
+      (*END of an empty Have, after session Concept's search on its goal (Minilang.END_concept)*)
   | BRANCH   of (string option * string) list
   | HAVE     of string (*name*)
              * (string * string option) list (*fixes: var_name × type_string_opt*)
@@ -306,6 +318,14 @@ datatype ('term, 'thm, 'fact) command =
            * (string * string) list list          (*post-rule schematic instantiation rounds, as RULE*)
            * Phi_Proof_Store.times option         (*standard-machine times of the live run;
                                                     NONE until assembled (docs/TACTIC_DESIGN.md)*)
+  | CONCEPT_PREMISES of int list * ('term, 'thm, 'fact) command
+      (*a CASE_SPLIT or INDUCT assembled with the concept premises in front of its cases that
+        session Concept's search proved in the live run (Minilang.CONCEPT_PREMISES_PROVED);
+        a replay proves exactly these*)
+  | CONCEPT_IMPORT of bool * ('term, 'thm, 'fact) command
+      (*a HAVE that imports the concept facts of its result under its name, as
+        Minilang.HAVE_import: false in a live run, which imports where the result is a concept
+        fact; true assembled where it did (Minilang.CONCEPT_FACTS_IMPORTED), a replay must import*)
 
 type xcmd = (string, string, string) command
 type icmd = (term, thm, Facts.ref * Token.src list) command
@@ -1231,7 +1251,7 @@ fun pre_resolve_fact _ (FactByName fref) ctxt = (fref, ctxt)
             handle ERROR _ => raise FACT_IN_TIME_FAIL prop
           val thm0 = Goal.finish inner proved
           val thm = singleton (Variable.export inner ctxt) thm0
-          val ((_, _), ctxt') = Proof_Context.note_thms ""
+          val ((_, _), ctxt') = Minilang.note_thms_handed
                 ((Binding.name assigned_name, []), [([thm], [])]) ctxt
       in ((Facts.Named ((assigned_name, Position.none), NONE), []), ctxt') end
 
@@ -1595,7 +1615,37 @@ fun name_suffices_prems ctxt slots =
       | assign NONE i = fresh i
   in fst (fold_map assign slots 0) end
 
-fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
+(*the concept premises CASE_SPLIT and INDUCT prove: a live run tries every one; a replay proves
+  those recorded, none for a record without them*)
+fun proving_concept_premises LIVE _ = NONE
+  | proving_concept_premises REPLAY recorded = SOME (the_default [] recorded)
+
+(*HAVE, or the HAVE of CONCEPT_IMPORT: operation is Minilang.HAVE or Minilang.HAVE_import*)
+fun interpret_have counters operation (name, fixes, assumes, conclusion, auto_apply) s =
+  let val prem_ctr = #prem_counter counters
+      val counter_start = Synchronized.value prem_ctr
+      val (named_assumes, final_counter) = fold_map (fn (name_opt, prop) => fn ctr =>
+            let val (nm, ctr') = case name_opt of
+                    SOME n => (n, ctr)
+                  | NONE => ("premise" ^ string_of_int ctr, ctr + 1)
+            in (((Binding.name nm, []), [(prop, [])]), ctr')
+            end) assumes counter_start
+      val _ = Synchronized.change prem_ctr (K final_counter)
+      val attr_srcs = if auto_apply
+            then [Token.make_src ("mini_auto_apply", Position.none) []]
+            else []
+      val fixes' = map (fn (n, T) => (Binding.name n, T, NoSyn)) fixes
+      val shows = [((Binding.name name, attr_srcs), [(conclusion, [])])]
+   in Inner_Syntax_Error.guard
+        (fn () => Inner_Syntax_Error.marker_strings Syntax.read_prop
+                    (Minilang.context_of s) (conclusion :: map snd assumes))
+        (fn () => ( check_authored_props (Minilang.context_of s)
+                      (map fst fixes) (conclusion :: map snd assumes)
+                  ; let val s' = operation fixes' named_assumes shows s
+                     in reject_schematic_goal "Have" s'; s' end ))
+  end
+
+fun interpret_recorded recorded (config as (_, _, counters, exec_mode)) cmd s =
   case cmd of
       SIMPLIFY (simp_facts_with_targets, use_system_simps, premise_names, simplify_goal, user_bindings_opt) =>
         let val ctxt = Minilang.context_of s
@@ -1658,8 +1708,11 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
                     in s'' end
           in apply_post_insts insts s'' end)
     | CASE_SPLIT (target, vars, rule, no_simp, insts) =>
-        apply_post_insts insts
-          (Minilang.CASE_SPLIT (no_simp, ([[SOME target]], rule)) vars [] s)
+        let val case_split =
+              (case proving_concept_premises exec_mode recorded of
+                NONE => Minilang.CASE_SPLIT
+              | SOME ns => Minilang.CASE_SPLIT_replay ns)
+        in apply_post_insts insts (case_split (no_simp, ([[SOME target]], rule)) vars [] s) end
     | INDUCT (target, vars, arbitrary, gen_fact_refs, rule, no_simp, insts) =>
         let val ctxt = Minilang.context_of s
             val vs = map (fn Free nt => nt
@@ -1682,8 +1735,12 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
                         val thms = Attrib.eval_thms ctxt [(ref_, [])]
                     in (name, thms) end)
                   gen_fact_refs
+            val induct =
+              (case proving_concept_premises exec_mode recorded of
+                NONE => Minilang.INDUCT
+              | SOME ns => Minilang.INDUCT_replay ns)
         in apply_post_insts insts
-             (Minilang.INDUCT
+             (induct
                     (no_simp, ([[SOME (NONE, (target, false))]], (([vs], []), Option.map single rule))) vars
                     {using = [], insertion = named_insertion} s)
         end
@@ -1696,6 +1753,9 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
     | END lemmas =>
         with_resolved_override exec_mode s lemmas (fn s' => fn ovr =>
           Minilang.END ovr s')
+    | CONCEPT_END lemmas =>
+        with_resolved_override exec_mode s lemmas (fn s' => fn ovr =>
+          Minilang.END_concept ovr s')
     | BRANCH branches =>
         let val brs = map (fn (SOME name, br) =>
                   ([], ([], [], [((Binding.name name, []), [(br, [])])]))
@@ -1710,29 +1770,10 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
                            [] (map snd branches)  (* Branch fixes no variables *)
                        ; Minilang.CONSIDER brs s ))
         end
-    | HAVE (name, fixes, assumes, conclusion, auto_apply) =>
-        let val prem_ctr = #prem_counter counters
-            val counter_start = Synchronized.value prem_ctr
-            val (named_assumes, final_counter) = fold_map (fn (name_opt, prop) => fn ctr =>
-                  let val (nm, ctr') = case name_opt of
-                          SOME n => (n, ctr)
-                        | NONE => ("premise" ^ string_of_int ctr, ctr + 1)
-                  in (((Binding.name nm, []), [(prop, [])]), ctr')
-                  end) assumes counter_start
-            val _ = Synchronized.change prem_ctr (K final_counter)
-            val attr_srcs = if auto_apply
-                  then [Token.make_src ("mini_auto_apply", Position.none) []]
-                  else []
-            val fixes' = map (fn (n, T) => (Binding.name n, T, NoSyn)) fixes
-            val shows = [((Binding.name name, attr_srcs), [(conclusion, [])])]
-         in Inner_Syntax_Error.guard
-              (fn () => Inner_Syntax_Error.marker_strings Syntax.read_prop
-                          (Minilang.context_of s) (conclusion :: map snd assumes))
-              (fn () => ( check_authored_props (Minilang.context_of s)
-                            (map fst fixes) (conclusion :: map snd assumes)
-                        ; let val s' = Minilang.HAVE fixes' named_assumes shows s
-                           in reject_schematic_goal "Have" s'; s' end ))
-        end
+    | HAVE data => interpret_have counters Minilang.HAVE data s
+    | CONCEPT_IMPORT (required, HAVE data) =>
+        interpret_have counters (Minilang.HAVE_import required) data s
+    | CONCEPT_IMPORT _ => error "BUG: `CONCEPT_IMPORT` wraps a command other than `HAVE`."
     | SUFFICES (fixes, assumes, conclusion) =>
         let val prem_ctr = #prem_counter counters
             val counter_start = Synchronized.value prem_ctr
@@ -2129,6 +2170,12 @@ fun interpret_i (config as (_, _, counters, exec_mode)) cmd s =
             val _ = List.app (fn Minilang.Goals _ => () | m => report m) msgs
             val _ = report (Minilang.Goals derived)
          in s' end
+    | CONCEPT_PREMISES (ns, cmd' as CASE_SPLIT _) => interpret_recorded (SOME ns) config cmd' s
+    | CONCEPT_PREMISES (ns, cmd' as INDUCT _) => interpret_recorded (SOME ns) config cmd' s
+    | CONCEPT_PREMISES _ =>
+        error "BUG: `CONCEPT_PREMISES` wraps a command other than `CASE_SPLIT` or `INDUCT`."
+
+val interpret_i = interpret_recorded NONE
 
 local
 val keywords = Thy_Header.get_keywords @{theory Pure}
@@ -2299,6 +2346,9 @@ fun check_command_i s (SIMPLIFY (facts_with_targets, use_sys, prems, simp_goal, 
   | check_command_i s (END facts) =
       let val ctxt = Minilang.context_of s
       in END (map (check_extended_fact s ctxt) facts) end
+  | check_command_i s (CONCEPT_END facts) =
+      let val ctxt = Minilang.context_of s
+      in CONCEPT_END (map (check_extended_fact s ctxt) facts) end
   | check_command_i _ (BRANCH brs) = BRANCH brs (*name_opt * string passthrough*)
   | check_command_i _ (HAVE data) = HAVE data
   | check_command_i _ (SUFFICES data) = SUFFICES data
@@ -2314,6 +2364,9 @@ fun check_command_i s (SIMPLIFY (facts_with_targets, use_sys, prems, simp_goal, 
   | check_command_i _ SPLIT_CONJS2 = SPLIT_CONJS2
   | check_command_i _ (INST_GOAL_VARS pairs) = INST_GOAL_VARS pairs
       (*plain-string payload; parsed at interpret time by apply_post_insts*)
+  | check_command_i s (CONCEPT_PREMISES (ns, cmd)) = CONCEPT_PREMISES (ns, check_command_i s cmd)
+  | check_command_i s (CONCEPT_IMPORT (required, cmd)) =
+      CONCEPT_IMPORT (required, check_command_i s cmd)
   | check_command_i s (SPECIALIZE (name, rule_fact, insts, discharge_facts)) =
       let val ctxt = Minilang.context_of s
           val (names, raws) = ListPair.unzip insts

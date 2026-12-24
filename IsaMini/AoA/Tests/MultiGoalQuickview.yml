@@ -10,22 +10,64 @@ premises:
   - assms(2): Q
   - assms(3): R
 You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
-goal: P ∧ Q ∧ R
-proof: empty
-Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
+proof goals:
+  - goal index: 1
+    - goal id: goal1
+      goal: P
+      proof: empty
+      Unfinished Proof! Call command `edit` with action `fill` and target step `goal1.1` to provide the proof.
+  - goal index: 2
+    - goal id: goal2
+      goal: Q
+      proof: empty
+      Unfinished Proof! Call command `edit` with action `fill` and target step `goal2.1` to provide the proof.
+  - goal index: 3
+    - goal id: goal3
+      goal: R
+      proof: empty
+      Unfinished Proof! Call command `edit` with action `fill` and target step `goal3.1` to provide the proof.
 --------------------------------------------------
 Overview
 --------------------------------------------------
-Unfinished Proof. Call command `edit` with action `fill` and target step `1`
-goal: P ∧ Q ∧ R
-No step goal1.1 needed (auto-proved): CannotEdit_NodeNotFound: Cannot fill a node with id goal1.1
-The node is not found.
-No step goal2.1 needed (auto-proved): CannotEdit_NodeNotFound: Cannot fill a node with id goal2.1
-The node is not found.
-No step goal3.1 needed (auto-proved): CannotEdit_NodeNotFound: Cannot fill a node with id goal3.1
-The node is not found.
+goals:
+  - goal1
+    Unfinished Proof. Call command `edit` with action `fill` and target step `goal1.1`
+    goal: P
+  - goal2
+    Unfinished Proof. Fill step `goal2.1`
+    goal: Q
+  - goal3
+    Unfinished Proof. Fill step `goal3.1`
+    goal: R
+--------------------------------------------------
+Overview (goal1 filled manually)
+--------------------------------------------------
+goals:
+  - goal1 (proven)
+  - goal2
+    Unfinished Proof. Fill step `goal2.1`
+  - goal3
+    Unfinished Proof. Fill step `goal3.1`
+--------------------------------------------------
+Overview (goal2 filled manually)
+--------------------------------------------------
+goals:
+  - goal1 (proven)
+  - goal2 (proven)
+  - goal3
+    Unfinished Proof. Fill step `goal3.1`
+--------------------------------------------------
+Overview (goal3 filled manually)
+--------------------------------------------------
+goals:
+  - goal1 (proven)
+  - goal2 (proven)
+  - goal3 (proven)
 --------------------------------------------------
 Final Overview
 --------------------------------------------------
-Unfinished Proof. Fill step `1`
-Unfinished nodes: 1
+goals:
+  - goal1 (proven)
+  - goal2 (proven)
+  - goal3 (proven)
+Unfinished nodes: 0

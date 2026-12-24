@@ -1,0 +1,131 @@
+instantiation asked for: ?\<S>
+--------------------------------------------------
+Induction, no `mon S` in the context
+--------------------------------------------------
+variables:
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - h: pw⇘S⇙ x
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙
+proof:
+  - step id: 1
+    thought: rule induction
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.Prem1
+        goal: pw⇘S⇙ x
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem1.1` to provide the proof.
+      - goal id: 1.base
+        goal: e⇘S⇙ ∈ car⇘S⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.base.1` to provide the proof.
+      - goal id: 1.step
+        variables:
+          - x: 'a
+        premises:
+          - step.hyps: pw⇘S⇙ x
+          - step.IH: x ∈ car⇘S⇙
+        goal: op⇘S⇙ x x ∈ car⇘S⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.step.1` to provide the proof.
+--------------------------------------------------
+The premise block of `mon.pw S x` proved
+--------------------------------------------------
+variables:
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - h: pw⇘S⇙ x
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙
+proof:
+  - step id: 1
+    thought: rule induction
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem0
+        goal: mon S
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.Prem1
+        goal: pw⇘S⇙ x
+        proof:
+          - step id: 1.Prem1.1
+            operation: Obvious
+            with facts:
+              - h: pw⇘S⇙ x
+      - goal id: 1.base
+        goal: e⇘S⇙ ∈ car⇘S⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.base.1` to provide the proof.
+      - goal id: 1.step
+        variables:
+          - x: 'a
+        premises:
+          - step.hyps: pw⇘S⇙ x
+          - step.IH: x ∈ car⇘S⇙
+        goal: op⇘S⇙ x x ∈ car⇘S⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.step.1` to provide the proof.
+--------------------------------------------------
+`Have m: mon S` inserted before the induction
+--------------------------------------------------
+variables:
+  - S: 'a mon
+  - x: 'a
+type variables:
+  - 'a: type
+premises:
+  - h: pw⇘S⇙ x
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: x ∈ car⇘S⇙
+proof:
+  - step id: 0A
+    thought: the structure
+    operation: Have
+    statement:
+      english: S is a mon
+      conclusion: mon S
+    name: m
+    proof: empty
+    Unfinished Proof! Call command `edit` with action `fill` and target step `0A.1` to provide the proof for the following goal.
+    pending proof goal:
+      mon S
+  - step id: 1
+    thought: rule induction
+    operation: Induction
+    target term: x
+    cases:
+      - goal id: 1.Prem1
+        goal: pw⇘S⇙ x
+        proof:
+          - step id: 1.Prem1.1
+            operation: Obvious
+            with facts:
+              - h: pw⇘S⇙ x
+      - goal id: 1.base
+        goal: e⇘S⇙ ∈ car⇘S⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.base.1` to provide the proof.
+      - goal id: 1.step
+        variables:
+          - x: 'a
+        premises:
+          - step.hyps: pw⇘S⇙ x
+          - step.IH: x ∈ car⇘S⇙
+        goal: op⇘S⇙ x x ∈ car⇘S⇙
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.step.1` to provide the proof.

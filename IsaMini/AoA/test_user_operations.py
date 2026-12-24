@@ -736,7 +736,7 @@ def test_a_failing_sync_fails_the_call(monkeypatch, driver, expected):
     connection = types.SimpleNamespace(server=types.SimpleNamespace(logger=logging.getLogger("test")),
                                        callback=None)
     data = (({}, {}, {}), 0, driver, "", "invocation", "", "",
-            (1, 1, 1), ("usual", ""), (True, True), [], [SIMP])
+            (1, 1, 1), ("usual", ""), (True, True, True, False), [], [SIMP])
     with pytest.raises(Boom):
         asyncio.run(toplevel.IsaMini_AoA(data, connection))
     assert seen == expected

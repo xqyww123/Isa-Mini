@@ -39,7 +39,7 @@ def test_positional_discharge():
     assert node.discharging_facts == slots[:-1]
     pending = "- name: f (pending)"
     assert printed_slots(node) == ["- _", pending, "- _", "- _", pending]
-    packed = ("f[xOF _ h, xsymmetric]", None, None)
+    packed = ("f[Minilang.xOF _ h, xsymmetric]", None, None)
     for suffix in ("", "2"):
         asyncio.run(node._refresh_me_alone(False))
         assert printed_slots(node) == [

@@ -16,6 +16,8 @@ val AoA_read_proof_store: bool Config.T
 val AoA_write_proof_store: bool Config.T
 val AoA_enable_write_memory: bool Config.T
 val AoA_enable_read_memory: bool Config.T
+val AoA_enable_locale: bool Config.T
+val AoA_auto_use_concept: bool Config.T
 
 (* The tactic whitelist of a context (docs/TACTIC_DESIGN.md): the entries the
    `AoA_tactics` declaration holds, in whitelist order (by agent-visible name).
@@ -518,6 +520,10 @@ fun minilang_message_packer ctxt (running_op : MiniLang_Agent_Plugin.registratio
              | Minilang.DISCARDED_VARS pairs =>
                  SOME (packPair (packInt, packList (packPair (packString, packString)))
                           (18, pairs))
+             | Minilang.CONCEPT_PREMISES_PROVED ns =>
+                 SOME (packPair (packInt, packList packInt) (24, ns))
+             | Minilang.CONCEPT_FACTS_IMPORTED names =>
+                 SOME (packPair (packInt, packList packString) (25, names))
              | _ =>
                  Option.mapPartial (fn reg => #pack_message (#operation reg) exn) running_op
                  |> Option.map (fn p => packPair (packInt, I) (21, p)))
@@ -594,6 +600,18 @@ val AoA_enable_write_memory = Attrib.setup_config_bool \<^binding>\<open>AoA_ena
    (write_memory's duplicate check would read experiences back); the Python entry
    point rejects the other combination. *)
 val AoA_enable_read_memory = Attrib.setup_config_bool \<^binding>\<open>AoA_enable_read_memory\<close>
+      (K true);
+
+(* Whether the agent is offered Interpret_Locale (CONCEPT_A_MINILANG_PLAN 3.1). true (default)
+   as before; false: the operation leaves the call's `edit` schema and the operations it
+   accepts. A recorded proof replays either way. *)
+val AoA_enable_locale = Attrib.setup_config_bool \<^binding>\<open>AoA_enable_locale\<close> (K true);
+
+(* Whether an AoA Have tries session Concept's search on its goal and imports the concept facts
+   of its result (CONCEPT_A_MINILANG_PLAN 3.1). In force only where the theory has the interface
+   Concept.minilang: true (default) does not enable it elsewhere. A recorded proof replays either
+   way. *)
+val AoA_auto_use_concept = Attrib.setup_config_bool \<^binding>\<open>AoA_auto_use_concept\<close>
       (K true);
 
 fun make_invocation_id () =
@@ -1274,6 +1292,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
              | MiniLang_Agent.RULE _ => added ()
              | MiniLang_Agent.CASE_SPLIT _ => added ()
              | MiniLang_Agent.INDUCT _ => added ()
+             | MiniLang_Agent.CONCEPT_PREMISES _ => added ()
              | MiniLang_Agent.WITNESS _ => added ()
              | MiniLang_Agent.CONTRADICTION _ => added ()
              | MiniLang_Agent.SPLIT_CONJS => added ()
@@ -2250,9 +2269,13 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                 val (_, budget) = cfg
                 val enable_write_memory = Config.get ctxt AoA_enable_write_memory
                 val enable_read_memory = Config.get ctxt AoA_enable_read_memory
+                val enable_locale = Config.get ctxt AoA_enable_locale
+                val auto_use_concept =
+                  Config.get ctxt AoA_auto_use_concept andalso
+                  is_some (Minilang_Concept_Hooks.package ctxt)
                 (* the whitelist, in whitelist order: (agent-visible name, full
-                   name, interpretation, in_prompt, universal key); the two
-                   memory flags share a slot, packTuple12 being mlmsgpack's widest *)
+                   name, interpretation, in_prompt, universal key); the four
+                   switches share a slot, packTuple12 being mlmsgpack's widest *)
                 fun pack_tactic {name, full, interpretation, in_prompt, key} =
                   packTuple5 (packString, packString, packString, packBool,
                               Universal_Key.pack_universal_key)
@@ -2261,13 +2284,14 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                            packString, packString, packString, packString, packString,
                            packTuple3 (packInt, packInt, packInt),
                            packPair (packString, I),
-                           packPair (packBool, packBool),
+                           packTuple4 (packBool, packBool, packBool, packBool),
                            packList packString,
                            packList pack_tactic)
                           (global_context, s0_flat_goal, driver, log_dir, invocation_id,
                            retrieval_forking, interactive_retrieval,
                            (#timeout_seconds budget, #max_tool_calls budget, #max_retries budget),
-                           (#name task, #payload task), (enable_write_memory, enable_read_memory),
+                           (#name task, #payload task),
+                           (enable_write_memory, enable_read_memory, enable_locale, auto_use_concept),
                            map (#name o #operation) active_operations,
                            tactics_of ctxt)
             end),

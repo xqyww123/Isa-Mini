@@ -206,14 +206,14 @@ async def _report_request_counts(connection: Connection, runtime: Runtime) -> No
 async def IsaMini_AoA(data: tuple, connection: Connection):
     (global_context, ptree, driver, log_dir, invocation_id,
      retrieval_forking_str, interactive_retrieval_str, budget_tuple,
-     task_info, (enable_write_memory, enable_read_memory),
+     task_info, (enable_write_memory, enable_read_memory, enable_locale, auto_use_concept),
      user_operation_names, tactics) = data
     # Task = (name, payload); "usual" and "learning" are the two built-in tasks.
     # user_operation_names: the call's active user operations, in name order
     # (docs/USER_OPERATIONS.md section 5.2).  tactics: the call's tactic
     # whitelist, (agent-visible name, full name, interpretation, in_prompt,
-    # universal key) in whitelist order (docs/TACTIC_DESIGN.md); the two memory
-    # flags share a slot, the tuple being at mlmsgpack's widest.
+    # universal key) in whitelist order (docs/TACTIC_DESIGN.md); the four
+    # switches share a slot, the tuple being at mlmsgpack's widest.
     task_name, task_payload = task_info
     # AoA_enable_write_memory (Isabelle declaration): when False, the write_memory
     # tool is dropped from every advertised tool set and memorize is a no-op.
@@ -235,6 +235,8 @@ async def IsaMini_AoA(data: tuple, connection: Connection):
             f'User task "{task_name}": no imported Python package registers a task class '
             f'under this name.')
     runtime = Runtime(user_operation_names, tactics)
+    runtime.enable_locale = enable_locale
+    runtime.auto_use_concept = auto_use_concept
     runtime.task = task_cls(task_payload)
 
     # Environment variable AoA_LOG_DIR overrides user-provided log_dir

@@ -97,9 +97,10 @@ ML_file ‹./library/proof.ML›
 
 (* term Pure.eq *)
 
-attribute_setup xOF = ‹Scan.repeat (Scan.lift (Args.$$$ "_") >> K NONE || Attrib.thm >> SOME) >> (fn Bs =>
-      Thm.rule_attribute (map_filter I Bs)
-        (fn ctxt => Minilang_Aux.xOF false (Context.proof_of ctxt) Bs))›
+attribute_setup xOF = ‹Scan.repeat (Scan.lift (Args.$$$ "_") >> K NONE ||
+        Scan.lift (Scan.ahead Parse.not_eof) -- Attrib.thm >> (fn (tok, th) => SOME (th, Token.pos_of tok))) >>
+      (fn Bs => Thm.rule_attribute (map_filter (Option.map #1) Bs)
+        (fn ctxt => Minilang.xOF false (Context.proof_of ctxt) Bs))›
 
 attribute_setup xof = ‹let
      val inst = Args.maybe Parse.embedded_inner_syntax;

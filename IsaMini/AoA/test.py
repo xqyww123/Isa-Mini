@@ -1687,6 +1687,223 @@ async def _test_Induction(root: Root, file: MyIO):
     file.write(f"Unfinished nodes: {len(unfinished_nodes)}\n")
 
 
+def _answer_instantiations(root: Root, file: MyIO, value_of: 'Callable[[str], str]') -> None:
+    """Answer InstantiateSchematics by `value_of` each schematic variable asked for,
+    writing what was asked; other interactions as the harness answers them."""
+    harness_fork = root.session.launch_interaction
+    async def stub_fork(interaction):
+        if isinstance(interaction, Interaction_InstantiateSchematics):
+            asked = [name.unicode if hasattr(name, "unicode") else name
+                     for name, _ in interaction.schematic_vars]
+            file.write(f"instantiation asked for: {', '.join(asked)}\n")
+            return await interaction.answer(AnswerInstantiate(
+                instantiations=[(var, value_of(var)) for var in asked]))
+        return await harness_fork(interaction)
+    root.session.launch_interaction = stub_fork
+
+
+@model_test("Concept_HaveImport", "Test_Concept_HaveImport.thy", 19)
+async def _test_Concept_HaveImport(root: Root, file: MyIO):
+    """CONCEPT_A_MINILANG_PLAN 3.4: a `Have K` whose result is a concept fact binds
+    the copies of its concept facts under `K` (here `K.mon.op_e`), usable by a later
+    step, also while the Have is still unproved; the assembled proof records the
+    import, so that a replay must import (3.5).  3.3: an empty Have whose goal
+    session Concept's search proves (here from `K`) is closed, shows no pending
+    goal, and records CONCEPT_END."""
+    root.session.age += 1
+    await root.fill("1", [
+        Have.gen_single({
+            "thought": "the structure",
+            "statement": {"english": "gm 0 is a mon", "conclusion": "mon (gm 0)"},
+            "name": "K"}),
+        InferenceRule.gen_single({
+            "thought": "the imported copy", "rule": {"name": "K.mon.op_e"}})])
+    print_header("`Have K: mon (gm 0)` unproved, then the rule `K.mon.op_e`", file)
+    root.print(0, file)
+    root.session.age += 1
+    await root.fill("1.1", [InferenceRule.gen_single({
+        "thought": "r_mon", "rule": {"name": "r_mon", "discharge": [{"name": "h"}]}})])
+    print_header("The Have proved", file)
+    root.print(0, file)
+    def summary():
+        for node in root.sub_nodes[1].sub_nodes:
+            if isinstance(node, Have):
+                names = [n for m in node.resulting_state().messages
+                         if isinstance(m, Concept_Facts_Imported_Msg) for n in m.names]
+                file.write(f"Have {node.name} imported: {', '.join(names) or 'nothing'}\n")
+        unfinished = set()
+        root.unfinished_nodes(unfinished)
+        file.write(f"unfinished: {len(unfinished)}\n")
+        if not unfinished:
+            file.write("assembled: " + ", ".join(
+                f"{op.command}({op.arg[0]})" if op.command == "CONCEPT_IMPORT" else op.command
+                for op in root.assemble()) + "\n")
+    summary()
+    root.session.age += 1
+    await root.insert_before("2", [Have.gen_single({
+        "thought": "again", "statement": {"english": "gm 0 is a mon", "conclusion": "mon (gm 0)"},
+        "name": "L"})])
+    print_header("An empty `Have L: mon (gm 0)` inserted after `Have K`", file)
+    root.print(0, file)
+    summary()
+
+
+@model_test("Concept_TwoPremises", "Test_Concept_TwoPremises.thy", 24)
+async def _test_Concept_TwoPremises(root: Root, file: MyIO):
+    """CONCEPT_A_MINILANG_PLAN 3.6, a rule with the concept premises `mon S` (Prem0) and
+    `mon T` (Prem1) in front of the case `base`. A premise block keeps its name and proof
+    when the other is proved or comes back, also after a multi-op amend rolled back (the
+    restored steps keep their place, id and sub-agent); when the proved premise changes
+    at the same block count ([1] to [2]) the proof of the premise now proved is dropped
+    with the discard notice, not given to the other. With both proved the single case
+    keeps its proof after the induction; when the blocks come back the steps after the
+    induction, also one appended meanwhile, go to the block `base` with its premise name
+    `hb`, and back after the induction once both are proved again, also through a
+    multi-op amend, rolled back (the single case keeps `hb`) or not. The proof of `base`
+    ends with a step that opens two blocks, which keep their proofs through all these
+    moves. The proof is then finished, so that the assembly replay checks the recorded
+    CONCEPT_PREMISES."""
+    # the structures are not fixed by the target: answer ?S with S, ?T with T
+    _answer_instantiations(root, file, lambda var: var.lstrip("?"))
+
+    def have(name: str, struct: str) -> Parsed_Opr:
+        return Have.gen_single({
+            "thought": f"{struct} is a mon",
+            "statement": {"english": f"{struct} is a mon", "conclusion": f"mon {struct}"},
+            "name": name})
+    def by_r_mon(fact: str) -> Parsed_Opr:
+        return InferenceRule.gen_single({
+            "thought": "r_mon", "rule": {"name": "r_mon", "discharge": [{"name": fact}]}})
+    async def step(header: str, edit) -> 'list[Node]':
+        # an EditOutcome, or the ids `delete` did not find
+        root.session.age += 1
+        outcome = await edit
+        if isinstance(outcome, list):
+            if outcome:
+                file.write(f"not found: {outcome}\n")
+        elif outcome.failure is not None:
+            file.write(f"edit failure: {outcome.failure._reason(lambda s: s, lambda s: s)}\n")
+        show(header)
+        return [] if isinstance(outcome, list) else outcome.committed
+    def show(header: str) -> None:
+        # with the notices of this edit, cleared as at the end of a response
+        print_header(header, file)
+        root.print(0, file, show_warnings=True)
+        root.reset()
+
+    await step("Induction: Prem0 (mon S), Prem1 (mon T), base", root.fill("1", [
+        Induction.gen_single({
+            "thought": "two concept premises", "target_isabelle_term": "x",
+            "rule": {"name": "two_induct"}, "variables": [{"name": "x", "status": "fixed"}],
+            "proofs": [{"case_name": "base", "premise_name": "hb", "body": []}]})]))
+    await step("Prem1 filled", root.fill("1.Prem1.1", [by_r_mon("t")]))
+    # its last step opens two blocks
+    await step("base filled", root.fill("1.base.1", [InferenceRule.gen_single({
+        "thought": "c in car S or car T", "rule": {"name": "c_in"},
+        "proofs": [[{"operation": "InferenceRule", "rule": {"name": "hb"}}],
+                   [{"operation": "InferenceRule", "rule": {"name": "t"}}]]})]))
+    [m] = await step("`Have m: mon S` inserted: Prem1 and base keep their names and proofs",
+                     root.insert_before("1", [have("m", "S")]))
+    async def failing_amend(header: str, target: Node, ops: 'list[Parsed_Opr]',
+                            worker_on: str, label: str, listed: 'NonLeaf_Node') -> None:
+        # A multi-op amend that fails after deleting `target` rolls back the refresh that
+        # salvaged proofs: the restored steps keep their place, id and sub-agent. The
+        # failure is injected where the new ops would be inserted, before the induction.
+        body = root.locate_node(worker_on)
+        handle = WorkerHandle(body, root.session)
+        async def _spin():
+            await asyncio.sleep(3600)
+        handle._task = asyncio.ensure_future(_spin())
+        body.worker_handle = handle
+        await asyncio.sleep(0)
+        induction = root.locate_node("1")
+        async def _failing_insert(*args, **kwargs):
+            raise RuntimeError("injected failure")
+        induction.insert_before_me = _failing_insert
+        root.session.age += 1
+        try:
+            await root.amend(target.id, ops)
+        except RuntimeError as err:
+            file.write(f"amend failed: {err}\n")
+        finally:
+            del induction.insert_before_me
+        file.write(f"steps of {label}: {[c.id for c in listed.sub_nodes]}; "
+                   f"step {body.id} in block {body.parent.id if body.parent else None}, "
+                   f"its sub-agent cancelled: {handle._task.cancelled()}\n")
+        handle._task.cancel()
+        body.worker_handle = None
+        show(header)
+
+    # a step inserted first gives Prem1 the step ids 0A and 1, which a salvage renumbers
+    await step("a step inserted before 1.Prem1.1", root.insert_before("1.Prem1.1", [Have.gen_single({
+        "thought": "T is R", "statement": {"english": "T is R", "conclusion": "R T"},
+        "name": "r"})]))
+    await failing_amend("multi-op amend of `m` rolled back: no notice", m,
+                        [have("m", "T"), have("n", "S")], "1.Prem1.1", "1.Prem1",
+                        root.locate_node("1.Prem1"))
+    await step("`m` deleted: the block Prem0 comes back in front, Prem1 and base keep their proofs",
+               root.delete([m.id]))
+    [m] = await step("`Have m: mon S` inserted again", root.insert_before("1", [have("m", "S")]))
+    await step("`m` amended to `mon T`: the proof of Prem1 is dropped with a notice, Prem0 is empty",
+               root.amend(m.id, [have("m", "T")]))
+    [n] = await step("`Have n: mon S` inserted: both proved, the single case keeps its proof",
+                     root.insert_before("1", [have("n", "S")]))
+    # the steps cite the case's premise name, which travels with them
+    [r2] = await step("a step inserted in the single case", root.insert_before("2", [Have.gen_single({
+        "thought": "S is R", "statement": {"english": "S is R", "conclusion": "R S"},
+        "name": "r2"})]))
+    await step("its proof", root.fill(r2.id + ".1", [InferenceRule.gen_single({
+        "thought": "hb", "rule": {"name": "hb"}})]))
+    await step("`n` deleted: the premise blocks come back, base with the steps after the induction",
+               root.delete([n.id]))
+    [n] = await step("`Have n: mon S` inserted again: the steps follow the induction again",
+                     root.insert_before("1", [have("n", "S")]))
+    await failing_amend("multi-op amend of `n` rolled back: no notice", n,
+                        [have("n", "S"), have("k", "T")], "2", "the proof", root.sub_nodes[1])
+    [n, k] = await step("multi-op amend of `n`: the steps after the induction stay",
+                        root.amend(n.id, [have("n", "S"), have("k", "T")]))
+    await step("m proved", root.fill(root.locate_node("0A").id + ".1", [by_r_mon("t")]))
+    await step("n proved", root.fill(n.id + ".1", [by_r_mon("s")]))
+    await step("k proved", root.fill(k.id + ".1", [by_r_mon("t")]))
+    unfinished: set[Node] = set()
+    root.unfinished_nodes(unfinished)
+    file.write(f"unfinished: {len(unfinished)}\n")
+    if not unfinished:
+        file.write("assembled: " + ", ".join(
+            f"{op.command}({op.arg[0]})" if op.command.startswith("CONCEPT_") else op.command
+            for op in root.assemble()) + "\n")
+
+
+@model_test("Concept_InductPremises", "Test_Concept_InductPremises.thy", 22)
+async def _test_Concept_InductPremises(root: Root, file: MyIO):
+    """CONCEPT_A_MINILANG_PLAN 3.6: the concept premise `mon S` of `mon.pw.induct` gets
+    no block when the context proves it. An upstream `Have` that makes it provable
+    takes its block away; the premise block behind it keeps its name and proof."""
+    # The rule's structure variable is not fixed by the target alone (AoA's INDUCT
+    # consumes nothing): answer it with S
+    _answer_instantiations(root, file, lambda var: "S")
+    root.session.age += 1
+    await root.fill("1", [Induction.gen_single({
+        "thought": "rule induction",
+        "target_isabelle_term": "x",
+        "rule": {"name": "mon.pw.induct"},
+        "variables": [{"name": "x", "status": "fixed"}],
+    })])
+    print_header("Induction, no `mon S` in the context", file)
+    root.print(0, file)
+    root.session.age += 1
+    await root.fill("1.Prem1.1", [Obvious.gen_single({"facts": [{"name": "h"}]})])
+    print_header("The premise block of `mon.pw S x` proved", file)
+    root.print(0, file)
+    root.session.age += 1
+    await root.insert_before("1", [Have.gen_single({
+        "thought": "the structure",
+        "name": "m",
+        "statement": {"english": "S is a mon", "conclusion": "mon S"}})])
+    print_header("`Have m: mon S` inserted before the induction", file)
+    root.print(0, file)
+
+
 @model_test("Induction_IllTypedBoundVar", "Test_Induction_IllTypedBoundVar.thy", 8)
 async def _test_Induction_IllTypedBoundVar(root: Root, file: MyIO):
     """Reproduces the "Ill-typed instantiation: n :: 'a" induction failure.

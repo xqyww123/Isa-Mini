@@ -36,7 +36,7 @@ NESTED = {
     "name": "r(2)", "instantiations": [{"name": "y", "value": "α ≤ β"}],
     "discharge": [None, {"name": "h", "flip": True}, None], "flip": True}
 SOURCE = (r"r(2)[xwhere y = \<open>\<alpha> \<le> \<beta>\<close>, "
-          r"xOF _ h[xsymmetric], xsymmetric]")
+          r"Minilang.xOF _ h[xsymmetric], xsymmetric]")
 
 
 @pytest.mark.parametrize("cls", [m.Induction, m.CaseSplit])

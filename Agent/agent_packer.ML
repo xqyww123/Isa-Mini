@@ -139,6 +139,7 @@ fun xcmd_unpacker thy =
                       o unpackPair (unpackList unpack_extended_fact, unpack_opt_var_names)
      | "NEXT"     => apfst NEXT o unpackPair (unpackList unpack_extended_fact, unpack_opt_var_names)
      | "END"      => apfst END o unpackList unpack_extended_fact
+     | "CONCEPT_END" => apfst CONCEPT_END o unpackList unpack_extended_fact
      | "NEXT_or_END" => apfst NEXT_OR_END o unpackPair (unpackList unpack_extended_fact, unpack_opt_var_names)
      | "SORRY_NEXT"    => apfst SORRY_NEXT    o unpack_opt_var_names
      | "SORRY_END_ALL" => apfst SORRY_END_ALL o unpack_opt_var_names
@@ -205,6 +206,9 @@ fun xcmd_unpacker thy =
                         unpack_post_insts,           (* post-rule instantiation rounds *)
                         unpackOption unpack_times    (* recorded times *)
                      )
+     | "CONCEPT_PREMISES" => apfst CONCEPT_PREMISES o
+                       unpackPair (unpackList unpackInt, xcmd_unpacker thy)
+     | "CONCEPT_IMPORT" => apfst CONCEPT_IMPORT o unpackPair (unpackBool, xcmd_unpacker thy)
      | cmd => error("Unknown operation " ^ cmd)
   ) #> apfst snd
 
@@ -242,6 +246,8 @@ fun xcmd_packer _ (SIMPLIFY data) =
       packPair (packString, packPair (packList pack_extended_fact, pack_opt_var_names))
         ("NEXT", data)
   | xcmd_packer _ (END data) = packPair (packString, packList pack_extended_fact) ("END", data)
+  | xcmd_packer _ (CONCEPT_END data) =
+      packPair (packString, packList pack_extended_fact) ("CONCEPT_END", data)
   | xcmd_packer _ (BRANCH data) =
       packPair (packString, packList (packPair (packOption packString, packString))) ("BRANCH", data)
   | xcmd_packer _ (HAVE (name, fixes, assumes, conclusion, auto_apply)) =
@@ -324,6 +330,11 @@ fun xcmd_packer _ (SIMPLIFY data) =
       packPair (packString, packTuple5 (packString, packString, packList pack_extended_fact,
                                          pack_post_insts, packOption pack_times))
         ("TACTIC", data)
+  | xcmd_packer thy (CONCEPT_PREMISES data) =
+      packPair (packString, packPair (packList packInt, xcmd_packer thy))
+        ("CONCEPT_PREMISES", data)
+  | xcmd_packer thy (CONCEPT_IMPORT data) =
+      packPair (packString, packPair (packBool, xcmd_packer thy)) ("CONCEPT_IMPORT", data)
 
 end
 

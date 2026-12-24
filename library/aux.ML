@@ -13,6 +13,12 @@ val induction_tac:
     thm list -> int -> context_tactic
 
 val xOF : bool -> Proof.context -> thm option list -> thm -> thm
+val xOF_params : bool ->
+  {prove_premise: Proof.context -> thm -> term -> thm option,
+   too_many: Proof.context -> {rule: thm, premises: int, facts: int} -> string,
+   unfilled: Proof.context ->
+     {rule: thm, read: thm, facts: (thm * Position.T) option list, i: int, fact: thm,
+      pos: Position.T, current: thm, at: int} -> string}
 val xof : Proof.context -> string option list * string option list ->
     (binding * string option * mixfix) list -> thm -> thm
 
@@ -205,7 +211,79 @@ fun is_meta_object_clash (Unify_Diagnostic.Clash (a, b)) =
       end
   | is_meta_object_clash _ = false
 
+fun list_prems ctxt (Const (\<^const_name>\<open>Pure.all\<close>, _) $ Abs (_, _, body)) =
+      list_prems ctxt body
+  | list_prems ctxt (Const (\<^const_name>\<open>Pure.imp\<close>, _) $ prem $ body) =
+      Syntax.string_of_term ctxt prem :: list_prems ctxt body
+  | list_prems ctxt (Const (\<^const_name>\<open>HOL.Trueprop\<close>, _) $ hol) =
+      list_prems_hol ctxt hol
+  | list_prems _ _ = []
+and list_prems_hol ctxt (Const (\<^const_name>\<open>HOL.All\<close>, _) $ Abs (_, _, body)) =
+      list_prems_hol ctxt body
+  | list_prems_hol ctxt (Const (\<^const_name>\<open>HOL.implies\<close>, _) $ prem $ body) =
+      Syntax.string_of_term ctxt (HOLogic.mk_Trueprop prem) :: list_prems_hol ctxt body
+  | list_prems_hol _ _ = []
+
+fun thm_desc fallback th =
+  if Thm.has_name_hint th
+  then simp_fact_name' (Thm_Name.print (Thm.get_name_hint th))
+  else fallback
+
+fun too_many_message ctxt st max_prems len =
+  "OF: the fact has " ^ string_of_int max_prems ^
+  " premise(s), but " ^ string_of_int len ^
+  " discharge argument(s) were given\n" ^
+  "the fact is:\n  " ^
+  Thm.string_of_thm ctxt st
+
+(*argument i, fact, does not discharge prem of the rule st; diag: their mismatch*)
+fun discharge_message ctxt st (i, fact, prem, diag) =
+  let
+    val st_desc = thm_desc "the fact" st
+    val prems_section =
+      case list_prems ctxt (Thm.prop_of st) of
+        [] => ""
+      | prem_strs =>
+          "the premises of " ^ st_desc ^ " are:\n" ^
+          String.concat (map_index (fn (i, s) =>
+            "  " ^ string_of_int (i + 1) ^ ". " ^ s ^ "\n") prem_strs)
+    val reason =
+      case diag of
+        SOME d =>
+          Unify_Diagnostic.format_diag_body ctxt d ^
+          (if is_meta_object_clash d
+           then "\nnote: the premise is a meta-level rule (\<And>/\<Longrightarrow>) but the \
+                \discharge argument is an object-level statement (\<forall>/\<longrightarrow>); \
+                \the two forms do not unify"
+           else "")
+      | NONE =>
+          "the argument unifies with this premise in isolation; the \
+          \failure comes from instantiations conflicting across the \
+          \other discharge arguments (or a non-unique unifier)"
+  in
+    trim_line
+      ("cannot discharge premise " ^ string_of_int i ^
+       " of " ^ st_desc ^ " with discharge argument " ^
+       string_of_int i ^ " (" ^ thm_desc "<unnamed>" fact ^ ")\n" ^
+       "the premise is:\n  " ^ Syntax.string_of_term ctxt prem ^ "\n" ^
+       "the discharge argument is:\n  " ^ Thm.string_of_thm ctxt fact ^ "\n" ^
+       reason ^ "\n" ^ prems_section)
+  end
+
 in
+
+(*Minilang's part of the parameters of concept's xOF: the same last resort and texts as xOF
+  below, the failure diagnosed where it happened*)
+fun xOF_params prove_discharge =
+  {prove_premise = fn ctxt => fn fact => fn premise =>
+     if prove_discharge then prove_premise ctxt fact premise else NONE,
+   too_many = fn ctxt => fn {rule, premises, facts} =>
+     too_many_message ctxt rule premises facts,
+   unfilled = fn ctxt => fn {rule, i, fact, current, at, ...} =>
+     let val prem = Thm.prem_of current at
+     in discharge_message ctxt rule
+          (i, fact, prem, Unify_Diagnostic.diagnose_pair ctxt (Thm.prop_of fact) prem)
+     end}
 
 fun xOF prove_discharge ctxt opt_thms st =
   let open Conv
@@ -235,26 +313,9 @@ fun xOF prove_discharge ctxt opt_thms st =
             1 + count_prems_hol body
         | count_prems_hol _ = 0
 
-      fun list_prems (Const (\<^const_name>\<open>Pure.all\<close>, _) $ Abs (_, _, body)) =
-            list_prems body
-        | list_prems (Const (\<^const_name>\<open>Pure.imp\<close>, _) $ prem $ body) =
-            Syntax.string_of_term ctxt prem :: list_prems body
-        | list_prems (Const (\<^const_name>\<open>HOL.Trueprop\<close>, _) $ hol) =
-            list_prems_hol hol
-        | list_prems _ = []
-      and list_prems_hol (Const (\<^const_name>\<open>HOL.All\<close>, _) $ Abs (_, _, body)) =
-            list_prems_hol body
-        | list_prems_hol (Const (\<^const_name>\<open>HOL.implies\<close>, _) $ prem $ body) =
-            Syntax.string_of_term ctxt (HOLogic.mk_Trueprop prem) :: list_prems_hol body
-        | list_prems_hol _ = []
-
       val max_prems = count_prems (Thm.prop_of st)
       val _ = if LEN > max_prems
-              then error ("OF: the fact has " ^ string_of_int max_prems ^
-                          " premise(s), but " ^ string_of_int LEN ^
-                          " discharge argument(s) were given\n" ^
-                          "the fact is:\n  " ^
-                          Thm.string_of_thm ctxt st)
+              then error (too_many_message ctxt st max_prems LEN)
               else ()
 
       fun rulify N ctxt ctm =
@@ -279,19 +340,6 @@ fun xOF prove_discharge ctxt opt_thms st =
         if LEN <= Thm.nprems_of st then I
         else fconv_rule (My_Object_Logic.atomize_conv {strict=true} ctxt)
 
-      (* ---- informative failure (DRAFT wording) ---- *)
-      fun thm_desc fallback th =
-        if Thm.has_name_hint th
-        then simp_fact_name' (Thm_Name.print (Thm.get_name_hint th))
-        else fallback
-      val st_desc = thm_desc "the fact" st
-      val prems_section =
-        case list_prems (Thm.prop_of st) of
-          [] => ""
-        | prem_strs =>
-            "the premises of " ^ st_desc ^ " are:\n" ^
-            String.concat (map_index (fn (i, s) =>
-              "  " ^ string_of_int (i + 1) ^ ". " ^ s ^ "\n") prem_strs)
       (* Report the LEFTMOST diagnosable mismatch (agents read arguments left
          to right), not the position where the right-to-left loop happened to
          stop.  A position is blamed only if both the plain and the rulified
@@ -308,34 +356,13 @@ fun xOF prove_discharge ctxt opt_thms st =
                      of (SOME d, SOME _) => SOME (j, f, prem, SOME d)
                       | _ => NONE
                 end
-          val (i, fact, prem, diag) =
+          val blamed =
             case get_first blame (map_index (fn (k, f) => (k + 1, f)) opt_thms) of
               SOME x => x
             | NONE =>
                 let val prem0 = nth (Thm.prems_of rule) (i0 - 1)
                 in (i0, fact0, prem0, pair_diag fact0 prem0) end
-          val reason =
-            case diag of
-              SOME d =>
-                Unify_Diagnostic.format_diag_body ctxt d ^
-                (if is_meta_object_clash d
-                 then "\nnote: the premise is a meta-level rule (\<And>/\<Longrightarrow>) but the \
-                      \discharge argument is an object-level statement (\<forall>/\<longrightarrow>); \
-                      \the two forms do not unify"
-                 else "")
-            | NONE =>
-                "the argument unifies with this premise in isolation; the \
-                \failure comes from instantiations conflicting across the \
-                \other discharge arguments (or a non-unique unifier)"
-        in
-          error (trim_line
-                ("cannot discharge premise " ^ string_of_int i ^
-                 " of " ^ st_desc ^ " with discharge argument " ^
-                 string_of_int i ^ " (" ^ thm_desc "<unnamed>" fact ^ ")\n" ^
-                 "the premise is:\n  " ^ Syntax.string_of_term ctxt prem ^ "\n" ^
-                 "the discharge argument is:\n  " ^ Thm.string_of_thm ctxt fact ^ "\n" ^
-                 reason ^ "\n" ^ prems_section))
-        end
+        in error (discharge_message ctxt st blamed) end
 
       (* Index-anchored discharge, right to left (mirrors Drule's multi_res):
          each argument meets the ORIGINAL i-th premise even when a more-left
