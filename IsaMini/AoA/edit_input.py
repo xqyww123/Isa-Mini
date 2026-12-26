@@ -180,7 +180,7 @@ class SkippedSubtree:
         return msg
 
 
-def normalize_edit(session: Session, args: dict, *, flat: bool = False,
+def normalize_edit(session: Session, args: dict, *, flat: bool = False, for_mcp: bool = False,
                    skipped: list[SkippedSubtree] | None = None,
                    reserved: set[str] | None = None,
                    sdk_schema: dict | None = None) -> dict:
@@ -232,6 +232,14 @@ def normalize_edit(session: Session, args: dict, *, flat: bool = False,
         if (name in ("CaseSplit", "Induction")
                 and "rule" in item and item["rule"] in ("default", None)):
             del item["rule"]
+        # Older MCP clients may still send explanatory text. Adapt only
+        # proof fields, never rule.english or other retrieval inputs.
+        if for_mcp:
+            if not session.runtime.gen_thought and "thought" in props:
+                item.pop("thought", None)
+            if (not session.runtime.gen_english and isinstance(item.get("statement"), dict)
+                    and props.get("statement", {}).get("$ref") == "#/$defs/LongStatement"):
+                item["statement"].pop("english", None)
         if name == "Have" and "name" not in item:
             item = item.copy()
             unnamed.append((item, here))
@@ -387,11 +395,15 @@ def normalize_edit(session: Session, args: dict, *, flat: bool = False,
     def visit(value, schema, path, route, case=None):
         if schema.get("$ref") == "#/$defs/Proof":
             return proof(value, path, route, case)
-        if (schema.get("$ref") == "#/$defs/ShortStatement"
-                and isinstance(value, dict) and "isabelle" in value):
-            normalized = model.normalize_short_statement_key(value, path)
-            changes.append((path, "isabelle", "conclusion"))
-            return normalized
+        if schema.get("$ref") == "#/$defs/ShortStatement" and isinstance(value, dict):
+            if "isabelle" in value:
+                value = model.normalize_short_statement_key(value, path)
+                changes.append((path, "isabelle", "conclusion"))
+            if for_mcp and not session.runtime.gen_english:
+                # Let the SDK reject unrelated fields instead of losing them.
+                if value.keys() <= model.LongStatement.__annotations__.keys():
+                    return model.validate(model.ShortStatement, value, path)["conclusion"]
+            return value
         if isinstance(value, list) and "items" in schema:
             out = []
             for i, v in enumerate(value):

@@ -320,6 +320,20 @@ to read it again. Drivers write the internal `proof.yaml` via `print_proof_scope
 
 ## 8. Entry, RPC, and caching
 
+The Isabelle declarations `declare [[AoA_gen_thought = "true"]]` and
+`declare [[AoA_gen_english = "true"]]` independently enable the optional
+`thought` field and English glosses on proof statements. Use `"false"` to
+disable either feature locally. An empty string (the default) inherits
+`AoA_GEN_THOUGHT` or `AoA_GEN_ENGLISH` from Isabelle's `etc/settings`.
+Both default to false. For example, to enable only English glosses, put
+`export AoA_GEN_ENGLISH=true` in that file.
+
+With English glosses off, `Obtain` constraints and `Branch` cases take a
+proposition string as `statement`. Long statements retain `conclusion` and
+optional `for_any` and `premises`. The English query in `FactByDescription`
+remains available in both modes. The prover sends the effective flags once
+per proof. Workers inherit them through the same runtime.
+
 - `by aoa` → the `method_setup aoa` in `Agent/Minilang_AoA.thy`; method body is
   `MiniLang_Agent_AoA.hammer_or_aoa_method` in `Agent/agent_server.ML` — the proof
   store looked up, then the engine (Sledgehammer and friends), then the AoA agent;

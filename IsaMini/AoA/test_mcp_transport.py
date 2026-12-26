@@ -186,12 +186,14 @@ def test_codex_serialized_subproofs(era, executed):
 
 
 @pytest.mark.parametrize("era", ERAS)
-def test_missing_have_name_repaired_before_mcp_validation(era, executed):
+@pytest.mark.parametrize("english", [False, True])
+def test_missing_have_name_repaired_before_mcp_validation(era, executed, english):
     from unittest.mock import Mock
     from IsaMini.AoA.test_edit_input import edit, unnamed_have
     session = main_session()
     session.root = Mock()
     session._log_meta = Mock()
+    session.runtime.gen_english = english
     have = unnamed_have()
     have.pop("thought")
 
@@ -203,7 +205,10 @@ def test_missing_have_name_repaired_before_mcp_validation(era, executed):
 
     result = asyncio.run(served(session, era, calls))
     assert not result.get("isError", False), result
-    assert executed == [("edit", edit([dict(have, name="aoa_have_1")]))]
+    expected = dict(have, name="aoa_have_1")
+    if not english:
+        expected["statement"] = {"conclusion": "True"}
+    assert executed == [("edit", edit([expected]))]
 
 
 @pytest.mark.parametrize("era", ERAS)

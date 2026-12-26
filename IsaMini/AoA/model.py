@@ -8561,6 +8561,9 @@ def _validate_long_statement(data: Any, path: str) -> LongStatement:
         raise ArgumentError({}, f"{path}: expected an object or string, got {type(data).__name__}")
     if "conclusion" not in data and "isabelle" in data:
         data["conclusion"] = data.pop("isabelle")
+    # Older proofs carry an English gloss. Keep the internal representation
+    # uniform even when the advertised statement has only a conclusion.
+    data.setdefault("english", "")
     return _validate_typed_dict(LongStatement, data, path)
 
 Statement = LongStatement
@@ -10551,8 +10554,9 @@ class Have(StdBlock):
         file.write("operation: Have\n")
         print_indent(indent, file)
         file.write(f"statement:\n")
-        print_indent(indent+1, file)
-        file.write(f"english: {self.statement['english']}\n")
+        if self.statement["english"]:
+            print_indent(indent+1, file)
+            file.write(f"english: {self.statement['english']}\n")
         if self.for_any:
             print_indent(indent+1, file)
             file.write("for_any:\n")
@@ -10872,8 +10876,9 @@ class Suffices(StdBlock):
         file.write("operation: Suffices\n")
         print_indent(indent, file)
         file.write(f"statement:\n")
-        print_indent(indent+1, file)
-        file.write(f"english: {self.statement['english']}\n")
+        if self.statement["english"]:
+            print_indent(indent+1, file)
+            file.write(f"english: {self.statement['english']}\n")
         if self.for_any:
             print_indent(indent+1, file)
             file.write("for_any:\n")
@@ -11027,8 +11032,9 @@ class Obtain(StdBlock):
                 file.write(f"constraint:\n")
                 print_indent(indent+1, file)
                 file.write(f"name: {constraint['name']}\n")
-                print_indent(indent+1, file)
-                file.write(f"english: {constraint['statement']['english']}\n")
+                if constraint["statement"]["english"]:
+                    print_indent(indent+1, file)
+                    file.write(f"english: {constraint['statement']['english']}\n")
                 print_indent(indent+1, file)
                 file.write(f"conclusion: {constraint['statement']['conclusion']}\n")
             case _:
@@ -11037,8 +11043,9 @@ class Obtain(StdBlock):
                 for constraint in self.constraints:
                     print_indent(indent+1, file)
                     file.write(f"- name: {constraint['name']}\n")
-                    print_indent(indent+1, file)
-                    file.write(f"  english: {constraint['statement']['english']}\n")
+                    if constraint["statement"]["english"]:
+                        print_indent(indent+1, file)
+                        file.write(f"  english: {constraint['statement']['english']}\n")
                     print_indent(indent+1, file)
                     file.write(f"  conclusion: {constraint['statement']['conclusion']}\n")
         self._print_evaluation_status(indent, file)
@@ -13103,6 +13110,9 @@ class Runtime:
         # error path, where an extra RPC round-trip is exactly what should not be
         # attempted. Defaults False -- the safe, non-host-killing behaviour.
         self.debug: bool = False
+        # Per-proof schema options shared by every worker and interaction fork.
+        self.gen_thought = False
+        self.gen_english = False
         # Isabelle's AoA_enable_locale and AoA_auto_use_concept (the latter false
         # where the theory lacks the interface Concept.minilang), set once by the
         # RPC entry point (CONCEPT_A_MINILANG_PLAN 3.1).

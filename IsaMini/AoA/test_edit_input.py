@@ -44,6 +44,7 @@ def session(monkeypatch):
 
 @pytest.mark.parametrize(("operation", "label"), [("CaseSplit", "Case-split"), ("Induction", "Induction")])
 def test_optional_rule(session, operation, label):
+    session.runtime.gen_thought = True
     schema = mcp._edit_schema_for(session.runtime)
     flat = mcp._flatten_edit_schema(schema)
     node = schema["$defs"][operation]
@@ -68,6 +69,7 @@ def test_optional_rule(session, operation, label):
 
 @pytest.mark.parametrize("operation", ["CaseSplit", "Induction"])
 def test_shared_case_proofs(session, operation):
+    session.runtime.gen_thought = True
     model.bind_session_context(session)
     op = dict(split(), operation=operation, proofs=[
         {"case_name": "Nil", "body": []},
@@ -123,6 +125,7 @@ def test_flat_deferred_amend_inherits_case(session, operation):
 @pytest.mark.parametrize("missing", [None, "", "  "])
 @pytest.mark.parametrize("operation", ["CaseSplit", "Induction"])
 def test_case_nullable_bindings_and_autopick(session, missing, operation):
+    session.runtime.gen_thought = True
     from IsaMini.AoA.driver_openai_api import _flatten_edit_schema_deepseek
     plain = dict(split(), operation=operation, simplify=True)
     if operation == "Induction":

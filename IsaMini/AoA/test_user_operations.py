@@ -320,7 +320,9 @@ def test_edit_operations_lead_with_their_tag_and_end_with_proofs(registries):
     props = block.construct_schema["properties"]
     block.construct_schema["properties"] = {
         "proof": props["proof"], "body": {"type": "string"}, **props}
-    defs = mcp._edit_schema_for(session_with("LateTag").runtime)["$defs"]
+    runtime = session_with("LateTag").runtime
+    runtime.gen_thought = True
+    defs = mcp._edit_schema_for(runtime)["$defs"]
     assert list(block.construct_schema["properties"]) == ["proof", "body", "operation", "thought", "method"]
     assert list(defs["LateTag"]["properties"]) == ["operation", "body", "thought", "method", "proof"]
     for ref in defs["Operation"]["anyOf"]:
@@ -332,6 +334,7 @@ def test_edit_operations_lead_with_their_tag_and_end_with_proofs(registries):
 def test_the_calls_edit_schema_carries_its_user_operations(registries):
     sample_block(); sample_leaf()          # registered in the other order
     s = session_with("SampleLeaf", "SampleBlock")
+    s.runtime.gen_thought = True
     assert "schema" not in mcp._TOOL_SCHEMAS["edit"]
     schema = mcp._tool_schemas_for(s)["edit"]["schema"]
     assert schema["$defs"]["SampleLeaf"] == OPERATION_REGISTRY["SampleLeaf"].cls.construct_schema
@@ -404,7 +407,9 @@ def test_the_deepseek_form_keeps_a_plugin_field_named_like_a_schema_keyword(regi
             "default": {"type": "string", "default": "x"},
             "properties": {"type": "string"}})
         def payload(self): return ""
-    schema = mcp._tool_schemas_for(session_with(name))["edit"]["schema"]
+    session = session_with(name)
+    session.runtime.gen_thought = True
+    schema = mcp._tool_schemas_for(session)["edit"]["schema"]
     deepseek = _flatten_edit_schema_deepseek(schema)
     member = member_of(deepseek, name)
     assert set(member["properties"]) == {"operation", "thought", "method", "default", "properties"}
@@ -546,7 +551,9 @@ def test_an_empty_whitelist_has_no_tactic_operation(registries):
 
 def test_thought_is_optional_for_all_proof_operations(registries):
     sample_leaf()
-    schema = mcp._edit_schema_for(Runtime(["SampleLeaf"], [SIMP]))
+    runtime = Runtime(["SampleLeaf"], [SIMP])
+    runtime.gen_thought = runtime.gen_english = True
+    schema = mcp._edit_schema_for(runtime)
     defs = schema["$defs"]
     flat = mcp._flatten_edit_schema(schema)
     strict_forms = (_flatten_edit_schema_deepseek(schema), _strictify_schema(flat))

@@ -42,7 +42,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from Isabelle_RPC_Host import pretty_unicode
 from Isabelle_RPC_Host.universal_key import EntityKind
 from .model import (
-    Runtime, ToolAudit, BUILTIN_OPERATIONS,
+    Runtime, ToolAudit, BUILTIN_OPERATIONS, _refs_of,
     bind_session_context, Session, Node, NonLeaf_Node, StdBlock,
     Root, GlobalEnv, GoalNode,
     Resolved_Slot, Resolved_Node, EditOutcome,
@@ -2237,6 +2237,12 @@ _TOOL_SCHEMAS_WORKER: dict[str, dict[str, Any]] = {
     k: v for k, v in _TOOL_SCHEMAS.items() if k not in _PLANNER_ONLY_TOOLS}
 
 
+def _omit_gloss(statement: dict) -> None:
+    """Only for a copy of a long statement, never a retrieval description."""
+    del statement["properties"]["english"]
+    statement["required"].remove("english")
+
+
 def _edit_schema_for(runtime: Runtime) -> dict:
     """The `edit` schema of a call: the base with the `schema_for_call` entry
     of every operation of the call's table that is not a built-in -- Tactic
@@ -2262,6 +2268,22 @@ def _edit_schema_for(runtime: Runtime) -> dict:
             ordered = sorted(props, key=lambda k: (k != "operation", k in bodies))
             schema["$defs"][name] = {**op, "properties": {k: props[k] for k in ordered}}
             schema["$defs"]["Operation"]["anyOf"].append({"$ref": f"#/$defs/{name}"})
+    defs = schema["$defs"]
+    if not runtime.gen_english:
+        _omit_gloss(defs["LongStatement"])
+        defs["ShortStatement"] = {
+            "type": "string",
+            "description": "Isabelle/HOL proposition with literal numbers type-annotated",
+        }
+    if not runtime.gen_thought:
+        for name in runtime.operations:
+            op = defs[name]
+            op["properties"].pop("thought", None)
+            if "thought" in op.get("required", ()):
+                op["required"] = [key for key in op["required"] if key != "thought"]
+        # Plugins can reference Thought under a different property name.
+        if "#/$defs/Thought" not in _refs_of(defs):
+            del defs["Thought"]
     # Advertise both the original arguments and a non-recursive array of
     # those arguments. Tool providers disallow a union at the schema root.
     single = {k: v for k, v in schema.items() if k != "$defs"}
@@ -2317,6 +2339,11 @@ def _tool_schemas_for(session: Session) -> dict[str, dict[str, Any]]:
     # The call's `edit` schema, from its operation table: the advertised schema
     # and Parse_Nodes read the same table, so they cannot disagree.
     base = {**base, TOOL_EDIT: {**base[TOOL_EDIT], "schema": _edit_schema_for(session.runtime)}}
+    if not session.runtime.gen_english and TOOL_REQUEST_LEMMAS in base:
+        request = copy.deepcopy(base[TOOL_REQUEST_LEMMAS])
+        if lemmas := request["schema"]["properties"].get("general_lemmas"):
+            _omit_gloss(lemmas["items"]["properties"]["statement"])
+        base[TOOL_REQUEST_LEMMAS] = request
     # Apply the driver's per-tool schema rewrite (default identity), a pure
     # function of the call's schema: a driver whose model/client needs another
     # form overrides `transform_tool_schema` (see Codex_Driver.transform_tool_schema).
@@ -2992,14 +3019,14 @@ def _create_mcp_server(session: Session) -> MCPServer:
     def normalize_item(item: _BatchItem, reserved: set[str] | None = None) -> dict:
         raw = item.args
         try:
-            normalized = normalize_edit(session, raw, flat=flat, reserved=reserved)
+            normalized = normalize_edit(session, raw, flat=flat, for_mcp=True, reserved=reserved)
         except ArgumentError:
             if raw.get("action") == "amend":
                 raise
             normalized = None
         if raw.get("action") != "amend" and (
                 normalized is None or not validator.is_valid(normalized)):
-            normalized = normalize_edit(session, raw, flat=flat, skipped=item.skipped,
+            normalized = normalize_edit(session, raw, flat=flat, for_mcp=True, skipped=item.skipped,
                                         sdk_schema=edit_schema, reserved=reserved)
         return normalized
 
@@ -3008,6 +3035,13 @@ def _create_mcp_server(session: Session) -> MCPServer:
 
     async def call_with_normalized_edit(ctx, params):
         raw = params.arguments
+        if (params.name == TOOL_REQUEST_LEMMAS and not session.runtime.gen_english
+                and raw and isinstance(raw.get("general_lemmas"), list)):
+            args = copy.deepcopy(raw)
+            for lemma in args["general_lemmas"]:
+                if isinstance(lemma, dict) and isinstance(lemma.get("statement"), dict):
+                    lemma["statement"].pop("english", None)
+            return await entry.handler(ctx, params.model_copy(update={"arguments": args}))
         if params.name != TOOL_EDIT or not raw:
             return await entry.handler(ctx, params)
 

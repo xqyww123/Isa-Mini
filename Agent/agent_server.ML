@@ -10,6 +10,8 @@ val default_driver: driver
 val is_test_driver: driver -> bool
 val aoa_driver: string Config.T
 val AoA_log_dir: string Config.T
+val AoA_gen_thought: string Config.T
+val AoA_gen_english: string Config.T
 val AoA_interactive_retrieval: string Config.T
 val AoA_retrieval_forking: string Config.T
 val AoA_read_proof_store: bool Config.T
@@ -548,6 +550,22 @@ val AoA_log_dir = Attrib.setup_config_string \<^binding>\<open>AoA_log_dir\<clos
         in if user_home = "" then ""
            else user_home ^ "/log/AoA"
         end);
+
+(* Read settings in the prover, not in the (possibly remote) Python host.
+   An explicit empty declaration restores inheritance from settings. *)
+val AoA_gen_thought = Attrib.setup_config_string \<^binding>\<open>AoA_gen_thought\<close> (K "")
+val AoA_gen_english = Attrib.setup_config_string \<^binding>\<open>AoA_gen_english\<close> (K "")
+
+fun generation_enabled ctxt option setting =
+  let val (source, value) =
+    (case Config.get ctxt option of
+      "" => (setting, getenv setting)
+    | value => (Config.name_of option, value))
+  in
+    if value = "" then false
+    else Value.parse_bool value
+      handle Fail msg => error (source ^ ": " ^ msg)
+  end
 
 (* Interactive retrieval mode:
    "no"             — direct results, no forking (default)
@@ -2274,7 +2292,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                   Config.get ctxt AoA_auto_use_concept andalso
                   is_some (Minilang_Concept_Hooks.package ctxt)
                 (* the whitelist, in whitelist order: (agent-visible name, full
-                   name, interpretation, in_prompt, universal key); the four
+                   name, interpretation, in_prompt, universal key); the six
                    switches share a slot, packTuple12 being mlmsgpack's widest *)
                 fun pack_tactic {name, full, interpretation, in_prompt, key} =
                   packTuple5 (packString, packString, packString, packBool,
@@ -2284,14 +2302,16 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                            packString, packString, packString, packString, packString,
                            packTuple3 (packInt, packInt, packInt),
                            packPair (packString, I),
-                           packTuple4 (packBool, packBool, packBool, packBool),
+                           packTuple6 (packBool, packBool, packBool, packBool, packBool, packBool),
                            packList packString,
                            packList pack_tactic)
                           (global_context, s0_flat_goal, driver, log_dir, invocation_id,
                            retrieval_forking, interactive_retrieval,
                            (#timeout_seconds budget, #max_tool_calls budget, #max_retries budget),
                            (#name task, #payload task),
-                           (enable_write_memory, enable_read_memory, enable_locale, auto_use_concept),
+                           (enable_write_memory, enable_read_memory, enable_locale, auto_use_concept,
+                            generation_enabled ctxt AoA_gen_thought "AoA_GEN_THOUGHT",
+                            generation_enabled ctxt AoA_gen_english "AoA_GEN_ENGLISH"),
                            map (#name o #operation) active_operations,
                            tactics_of ctxt)
             end),

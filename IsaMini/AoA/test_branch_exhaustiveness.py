@@ -35,6 +35,7 @@ def build(arg):
 
 
 def test_schema(session):
+    session.runtime.gen_english = session.runtime.gen_thought = True
     raw = mcp._edit_schema_for(session.runtime)
     short = raw["$defs"]["ShortStatement"]
     assert set(short["properties"]) == set(short["required"]) == {"english", "conclusion"}
