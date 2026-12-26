@@ -111,6 +111,36 @@ def setup_path(session, mode):
 
 
 @pytest.mark.parametrize("mode", ["direct", "extend", "filter"])
+@pytest.mark.parametrize("fields, expected", [
+    ({}, ["constant", "lemma", "named theorem bundles"]),
+    ({"kinds": None}, ["constant", "lemma", "named theorem bundles"]),
+    ({"kinds": []}, ["constant", "lemma", "named theorem bundles"]),
+    ({"kinds": ["constant"]}, ["constant"]),
+    ({"kinds": ["lemma"]}, ["lemma", "named theorem bundles"]),
+    ({"exact_name": "card_Un_le"}, ["constant", "lemma"]),
+    ({"exact_name": "plus", "kinds": ["constant"]}, ["constant"]),
+])
+def test_query_kinds(session, mode, fields, expected):
+    setup_path(session, mode)
+    query = fields if "exact_name" in fields else {**FIRST, **fields}
+    text, error = run(session, query)
+    assert not error, text
+    lookup = session.retrieval_state().semantic_knn_counted
+    lookup.assert_awaited_once()
+    assert [kind.label for kind in lookup.await_args.args[2]] == expected
+
+
+def test_query_kinds_optional_in_both_schemas():
+    batch = retrieval._load_schema("cc_semantic_search.jsonc")
+    single = retrieval._load_schema("cc_semantic_search_single.jsonc")
+    assert batch["required"] == ["queries"]
+    for query in [batch["properties"]["queries"]["items"], single]:
+        assert "kinds" not in query.get("required", [])
+        kinds = query["properties"]["kinds"]
+        assert {"constant", "lemma"} <= set(kinds["items"]["enum"])
+
+
+@pytest.mark.parametrize("mode", ["direct", "extend", "filter"])
 def test_middle_failure(session, mode):
     setup_path(session, mode)
     queries = [FIRST, BAD, LAST]

@@ -621,7 +621,7 @@ def _format_search_report(
 def _augment_kinds_with_theorem_collection(
     kinds: list[EntityKind], q: dict,
 ) -> list[EntityKind]:
-    """Append THEOREM_COLLECTION when the agent asked for lemmas AND gave a semantic
+    """Append THEOREM_COLLECTION when the search includes lemmas and has a semantic
     description (the ranked discovery path). exact_name and pure-pattern (no
     description) queries are excluded: a theorem collection IS pattern-filterable
     (the ML any-member-match gate), but without a description it cannot be semantically
@@ -638,24 +638,22 @@ def _augment_kinds_with_theorem_collection(
     return kinds
 
 
+def _query_kinds(q: dict) -> list[EntityKind]:
+    """Use the same search scope for direct, extended and filtered queries."""
+    labels = q.get("kinds") or ("constant", "lemma")
+    return _augment_kinds_with_theorem_collection(
+        [_kind_of_label(label) for label in labels], q)
+
+
 async def _run_knn_for_query(
     ml_state: Minilang_State, q: dict,
 ) -> _KnnQueryResult:
     """Parse a query dict and run semantic_knn. Reads ``k`` from the query dict."""
     exact_name = q.get("exact_name") or None
-    # An exact_name lookup resolves the name in one namespace chosen by `kinds`,
-    # with no cross-kind fallback. When the agent omits `kinds` it would default
-    # to `constant` only, so a real theorem (e.g. `card_Un_le`) is reported
-    # "Undefined". Default an exact_name lookup to constant+theorem instead;
-    # other kinds (type/typeclass/locale) still require an explicit `kinds`. A
-    # semantic query keeps the `constant` default (consistent with the filter
-    # path in `_semantic_search_with_filtering`).
-    default_kinds = ["constant", "theorem"] if exact_name else ["constant"]
     try:
-        kinds = [_kind_of_label(label) for label in (q.get("kinds") or default_kinds)]
+        kinds = _query_kinds(q)
     except KeyError as e:
         return ([], [], f"Invalid entity kind: {e}", 0)
-    kinds = _augment_kinds_with_theorem_collection(kinds, q)
     fetched, warnings, total = await ml_state.semantic_knn_counted(
         q.get("description") or q.get("long_description") or None, _query_k(q), kinds,
         term_patterns=q.get("term_patterns") or [],
@@ -867,10 +865,9 @@ async def _semantic_search_with_filtering(
     interactions: list[tuple[dict, Interaction_RetrieveForSearch]] = []
     for q in filter_queries:
         try:
-            kinds = [_kind_of_label(label) for label in (q.get("kinds") or ["constant"])]
+            kinds = _query_kinds(q)
         except KeyError:
             continue
-        kinds = _augment_kinds_with_theorem_collection(kinds, q)
         interaction = Interaction_RetrieveForSearch(
             state=ml_state, query=q.get("description") or q.get("long_description") or "", kinds=kinds,
             initial_k=50,
