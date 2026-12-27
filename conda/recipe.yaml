@@ -266,12 +266,13 @@ requirements:
     # which first ship in 0.3.3.  Superseded floor, for the record: >=0.3.2 was for
     # Phi_Sledgehammer_Solver.with_concept_cache, which Agent/agent.ML calls.
     - auto-sledgehammer >=0.3.3,<0.4.0
-    # ROOT:9  Minilang_AoA sessions; also a pyproject dependency.  >=0.8.0:
-    # agent_server.ML registers the callbacks of declared experiences
-    # (Context_Callbacks.make_declared_*_callback), first in 0.8.0.  Superseded floors,
-    # for the record: >=0.7.0 was for the pair that the callback Experience.constituents
-    # answers; >=0.5.1 for IsaTerm in Isabelle_RPC_Host, which IsaMini/AoA/model.py imports.
-    - isabelle-rpc >=0.8.0
+    # ROOT:9  Minilang_AoA sessions; also a pyproject dependency.  >=0.8.1:
+    # agent_server.ML calls Context_Callbacks.mk_thm_scope_filter, first in 0.8.1, and
+    # registers the callbacks of declared experiences (Context_Callbacks.make_declared_*_callback),
+    # first in 0.8.0.  Superseded floors, for the record: >=0.7.0 was for the pair that the
+    # callback Experience.constituents answers; >=0.5.1 for IsaTerm in Isabelle_RPC_Host, which
+    # IsaMini/AoA/model.py imports.
+    - isabelle-rpc >=0.8.1
     # ROOT:10  ditto; also a pyproject dependency.  >=0.9.0: _render_dup_rejection reads
     # the record field `declared`, first in embedding 0.9.0 (the pyproject floor, same
     # reason).  Superseded floors, for the record: >=0.7.0 was for

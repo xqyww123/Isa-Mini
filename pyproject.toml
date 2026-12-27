@@ -37,8 +37,9 @@ classifiers = [
 ]
 # Distribution names, not import names: `Isabelle_RPC_Host` is what you import, but
 # `isabelle-rpc` is what pip resolves -- the former 404s on PyPI, so the published
-# 0.3.5 could never be installed.  The floor is 0.8.0: agent_server.ML registers the
-# callbacks of declared experiences, first in 0.8.0 (0.7.0 was the floor for the pair that
+# 0.3.5 could never be installed.  The floor is 0.8.1: agent_server.ML calls
+# Context_Callbacks.mk_thm_scope_filter, first in 0.8.1, and registers the callbacks of
+# declared experiences, first in 0.8.0 (0.7.0 was the floor for the pair that
 # Experience.constituents answers; 0.5.1 for IsaTerm, which AoA/model.py imports).
 # isabelle-rpc stopped publishing
 # to PyPI after 0.4.0 (0.4.1 and later are conda-only), so pip cannot resolve this
@@ -50,7 +51,7 @@ classifiers = [
 # in this list -- see optional-dependencies below.
 dependencies = [
     "msgpack>=1.1.2",
-    "isabelle-rpc>=0.8.0",
+    "isabelle-rpc>=0.8.1",
     # >=0.9.0: the first version with the record field `declared`, which
     # _render_dup_rejection reads; 0.7.0 shipped experience_store.write_experience
     # and lookup's experience_category, which AoA calls; 0.5.0 shipped
