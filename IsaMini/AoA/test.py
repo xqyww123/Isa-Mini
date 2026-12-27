@@ -9007,6 +9007,35 @@ async def _test_FactsToGeneralize_Filter(root: Root, file: MyIO):
         "expected unfound warning for `bogus_name`"
 
 
+@model_test("Induction_RuleDischargeKeepsCases",
+            "Test_Induction_RuleDischargeKeepsCases.thy", 25)
+async def _test_Induction_RuleDischargeKeepsCases(root: Root, file: MyIO):
+    """`side_induct` consumes two premises. Given with the first one discharged,
+    it keeps its case names, and the other consumed premise stays a premise
+    block."""
+    print_header("Initial", file)
+    root.print(0, file)
+    root.session.age += 1
+    await root.fill("1", [Induction.gen_single({
+        "thought": "the side premise is discharged in the rule reference",
+        "target_isabelle_term": "m",
+        "rule": {"name": "side_induct", "discharge": [{"name": "s"}]},
+        "variables": [{"name": "m", "status": "fixed"}],
+    })])
+    print_header("Induction by `side_induct` with `side 3` discharged", file)
+    root.print(0, file, show_warnings=True)
+    root.session.age += 1
+    for target, facts in [("1.Prem0.1", ["mj"]), ("1.base.1", ["q0"]),
+                          ("1.step.1", ["qs", "step.IH"])]:
+        await root.fill(target, [InferenceRule.gen_single({
+            "thought": name, "rule": {"name": name}}) for name in facts])
+    print_header("The premise block and the two cases proved", file)
+    root.print(0, file, show_warnings=True)
+    unfinished: set[Node] = set()
+    root.unfinished_nodes(unfinished)
+    file.write(f"unfinished: {len(unfinished)}\n")
+
+
 @model_test("FactsToGeneralize_ConsumingRule",
             "Test_FactsToGeneralize_ConsumingRule.thy", 36)
 async def _test_FactsToGeneralize_ConsumingRule(root: Root, file: MyIO):

@@ -270,6 +270,44 @@ fun discharge_message ctxt st (i, fact, prem, diag) =
        reason ^ "\n" ^ prems_section)
   end
 
+(*The case tags of rule (Rule_Cases) on filled, which is rule, without tags, with premise j
+  filled and m premises more in its place, for each (j, m) of fills, from right to left as OF
+  fills them: Rule_Attributes.keep_cases of session Concept, without concept premises.  A
+  consumed premise filled lowers the count by one and the premises in its place are consumed;
+  a premise after the consumed ones filled loses its case, and the premises in its place take
+  the name "", which makes no case*)
+fun keep_cases ctxt rule fills filled =
+  let val tags = Thm.get_tags rule
+      val counted = AList.defined (op =) tags "consumes"
+      val named = AList.defined (op =) tags "case_names"
+      val kept = Rule_Cases.save rule filled
+   in if not counted andalso not named then kept
+      else
+        let
+          (*where premise p of rule is in filled*)
+          fun moved p = p + fold (fn (j, m) => fn s => if j < p then s + m else s) fills 0
+          val (cases, k) = Rule_Cases.get rule
+          val k' = moved (k + 1) - 1
+          val old = k + 1 upto Thm.nprems_of rule
+          val at =
+            map_filter (fn (p, c) =>
+                if AList.defined (op =) fills p then NONE else SOME (moved p, c))
+              (take (length cases) old ~~ take (length old) cases) @
+            maps (fn (j, m) =>
+                if j > k then map (rpair (("", []), [])) (moved j upto moved j + m) else [])
+              fills
+          val cases' =
+            (k' + 1 upto Thm.nprems_of filled)
+            |> map (AList.lookup (op =) at) |> take_prefix is_some |> map the
+            |> drop_suffix (fn ((a, _), _) => a = "")
+          val name_cases =
+            Rule_Cases.cases_hyp_names (map (#1 o #1) cases') (map (#2 o #1) cases')
+        in kept
+           |> counted ? Rule_Cases.put_consumes (SOME k')
+           |> named ? (fn th => #1 (Thm.apply_attribute name_cases th (Context.Proof ctxt)))
+        end
+  end
+
 in
 
 (*Minilang's part of the parameters of concept's xOF: the same last resort and texts as xOF
@@ -368,26 +406,33 @@ fun xOF prove_discharge ctxt opt_thms st =
          each argument meets the ORIGINAL i-th premise even when a more-left
          argument inserts its own premises, and skipped (NONE) positions stay
          skipped.  Per argument: unify; retry with the rulified form
-         (\<forall>/\<longrightarrow> \<Rightarrow> \<And>/\<Longrightarrow>); when prove_discharge, prove the premise outright. *)
+         (\<forall>/\<longrightarrow> \<Rightarrow> \<And>/\<Longrightarrow>); when prove_discharge, prove the premise outright.
+         The case tags are kept at each step. *)
       fun seq_discharge rule =
         let
           fun step (_, NONE) rule = rule
             | step (i, SOME fact) rule =
-                fact RSN (i, rule)
-                handle THM _ =>
-                  (My_Object_Logic.rulify ctxt fact RSN (i, rule)
-                   handle THM _ =>
-                     (case (if prove_discharge
-                            then prove_premise ctxt fact
-                                   (nth (Thm.prems_of rule) (i - 1))
-                            else NONE)
-                        of SOME proved =>
-                             (proved RSN (i, rule)
-                              handle THM _ => discharge_fail i fact rule)
-                         | NONE => discharge_fail i fact rule))
+                let val rule' =
+                      fact RSN (i, rule)
+                      handle THM _ =>
+                        (My_Object_Logic.rulify ctxt fact RSN (i, rule)
+                         handle THM _ =>
+                           (case (if prove_discharge
+                                  then prove_premise ctxt fact
+                                         (nth (Thm.prems_of rule) (i - 1))
+                                  else NONE)
+                              of SOME proved =>
+                                   (proved RSN (i, rule)
+                                    handle THM _ => discharge_fail i fact rule)
+                               | NONE => discharge_fail i fact rule))
+                 in keep_cases ctxt rule [(i, Thm.nprems_of rule' - Thm.nprems_of rule)] rule'
+                end
         in fold step (rev (map_index (fn (k, f) => (k + 1, f)) opt_thms)) rule
         end
-   in (st' OF thms handle THM _ => seq_discharge st')
+      (*the positions filled at once, each with the premises that its fact adds there*)
+      val fills = map_filter (fn (k, f) => Option.map (fn th => (k + 1, Thm.nprems_of th - 1)) f)
+                    (map_index I opt_thms)
+   in ((st' OF thms) |> keep_cases ctxt st' fills handle THM _ => seq_discharge st')
       |> atomize_back
   end
 

@@ -1,0 +1,102 @@
+--------------------------------------------------
+Initial
+--------------------------------------------------
+variables:
+  - m: nat
+premises:
+  - mj: major m
+  - q0: Q (0 :: nat)
+  - qs: Q ?n ⟶ Q (Suc ?n)
+  - s: side (3 :: nat)
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: Q m
+proof: empty
+Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
+--------------------------------------------------
+Induction by `side_induct` with `side 3` discharged
+--------------------------------------------------
+variables:
+  - m: nat
+premises:
+  - mj: major m
+  - q0: Q (0 :: nat)
+  - qs: Q ?n ⟶ Q (Suc ?n)
+  - s: side (3 :: nat)
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: Q m
+proof:
+  - step id: 1
+    thought: the side premise is discharged in the rule reference
+    operation: Induction
+    target term: m
+    cases:
+      - goal id: 1.Prem0
+        goal: major m
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.Prem0.1` to provide the proof.
+      - goal id: 1.base
+        goal: Q (0 :: nat)
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.base.1` to provide the proof.
+      - goal id: 1.step
+        variables:
+          - m: nat
+        premises:
+          - step.IH: Q m
+        goal: Q (Suc m)
+        proof: empty
+        Unfinished Proof! Call command `edit` with action `fill` and target step `1.step.1` to provide the proof.
+--------------------------------------------------
+The premise block and the two cases proved
+--------------------------------------------------
+variables:
+  - m: nat
+premises:
+  - mj: major m
+  - q0: Q (0 :: nat)
+  - qs: Q ?n ⟶ Q (Suc ?n)
+  - s: side (3 :: nat)
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: Q m
+proof:
+  - step id: 1
+    thought: the side premise is discharged in the rule reference
+    operation: Induction
+    target term: m
+    cases:
+      - goal id: 1.Prem0
+        goal: major m
+        proof:
+          - step id: 1.Prem0.1
+            thought: mj
+            operation: Inference Rule
+            rule:
+              - mj: major m
+      - goal id: 1.base
+        goal: Q (0 :: nat)
+        proof:
+          - step id: 1.base.1
+            thought: q0
+            operation: Inference Rule
+            rule:
+              - q0: Q (0 :: nat)
+      - goal id: 1.step
+        variables:
+          - m: nat
+        premises:
+          - step.IH: Q m
+        goal: Q (Suc m)
+        proof:
+          - step id: 1.step.1
+            thought: qs
+            operation: Inference Rule
+            rule:
+              - qs: Q ?n ⟶ Q (Suc ?n)
+            derived goal:
+              Q m
+          - step id: 1.step.2
+            thought: step.IH
+            operation: Inference Rule
+            rule:
+              - step.IH: Q m
+unfinished: 0
