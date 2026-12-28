@@ -93,6 +93,17 @@ fun try_tac_timeout time tac st =
   Timeout.apply time (fn () => SINGLE tac st) ()
   handle Timeout.TIMEOUT _ => NONE
 
+(* The two simplifying stages, shared by the race and the replay methods (D41). The loop
+   detection is off where the tree provides its option, so a loop runs into the stage's timeout as
+   on stock Isabelle, instead of being cut or raising an error that escapes the race
+   (ai-artifacts/AOA_SIMP_LOOP_PLAN.md). *)
+fun split_auto_tac ctxt =
+  Clasimp.auto_tac (Smart_Split.add_smart_split (MiniLang_Agent.without_loop_detection ctxt))
+
+fun split_clarsimp_tac ctxt =
+  ALLGOALS (Clasimp.clarsimp_tac
+    (Smart_Split.add_smart_split (MiniLang_Agent.without_loop_detection ctxt)))
+
 (* The race itself, shared by the tactic and the recording entry. *)
 datatype split_outcome =
     NO_SPLIT                       (*largest subgoal below the threshold*)
@@ -116,7 +127,7 @@ fun split_race ctxt st =
         val timeout = Time.fromSeconds 8
       in
         (* Step 1: try auto with 8-second timeout *)
-        (case try_tac_timeout timeout (Clasimp.auto_tac (Smart_Split.add_smart_split ctxt)) st of
+        (case try_tac_timeout timeout (split_auto_tac ctxt) st of
           SOME st' =>
             (dbg ctxt "auto succeeded in preprocessing";
              AUTO_WON st')
@@ -125,8 +136,7 @@ fun split_race ctxt st =
             val _ = dbg ctxt "auto timed out or failed, trying clarsimp..."
             (* Step 2: try clarsimp, then custom split *)
             val (st', clarsimped) =
-              (case try_tac_timeout timeout
-                      (ALLGOALS (Clasimp.clarsimp_tac (Smart_Split.add_smart_split ctxt))) st of
+              (case try_tac_timeout timeout (split_clarsimp_tac ctxt) st of
                 SOME s =>
                   (dbg ctxt "clarsimp succeeded, applying custom split..."; (s, true))
               | NONE =>
@@ -167,12 +177,10 @@ fun preprocess_split_recorded ctxt st =
    recording ran. *)
 val _ = Theory.setup
   (Method.setup \<^binding>\<open>aoa_split_auto\<close>
-    (Scan.succeed (fn ctxt =>
-      SIMPLE_METHOD (Clasimp.auto_tac (Smart_Split.add_smart_split ctxt))))
+    (Scan.succeed (SIMPLE_METHOD o split_auto_tac))
     "replay of the split segment's auto branch" #>
    Method.setup \<^binding>\<open>aoa_split_clarsimp\<close>
-    (Scan.succeed (fn ctxt =>
-      SIMPLE_METHOD (ALLGOALS (Clasimp.clarsimp_tac (Smart_Split.add_smart_split ctxt)))))
+    (Scan.succeed (SIMPLE_METHOD o split_clarsimp_tac))
     "replay of the split segment's clarsimp step" #>
    Method.setup \<^binding>\<open>aoa_split_custom\<close>
     (Scan.succeed (fn ctxt =>

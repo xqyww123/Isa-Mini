@@ -3950,7 +3950,7 @@ async def _test_Simplify_no_intro_bindings(root: Root, file: MyIO):
     # Step 1.1.1: Obvious (proves h8eq)
     root.session.age += 1
     await root.fill("1.1.1", [Obvious.gen_single({"facts": []})])
-    # Step 1.2: Rewrite using h8eq + log_base_pow (triggers timeout fallback)
+    # Step 1.2: Rewrite using h8eq + log_base_pow (falls back to no system simplifiers)
     root.session.age += 1
     await root.fill("1.2", [Rewrite.gen_single({
         "thought": "Rewrite 8 as 2^3 using h8eq, then apply log_base_pow",
@@ -4003,6 +4003,116 @@ async def _test_Simplify_no_intro_bindings(root: Root, file: MyIO):
     })])
     print_header("After step 2.1.1", file)
     root.print(0, file)
+
+
+@model_test("Simplify_growing", "Test_Simplify_growing.thy", 24)
+async def _test_Simplify_growing(root: Root, file: MyIO):
+    """Rewrite's fallback chain on a loop that only a bound ends (ai-artifacts/
+    AOA_SIMP_LOOP_PLAN.md, T1): `fg` grows the term without end against the simp
+    rule `gf`, so the attempt with system simplifiers ends by its timeout (2 s in
+    the fixture; the backstop where the tree bounds steps), and the attempt
+    without them gives `g (k a)` with the system-simplifiers notice. `ha` loops
+    alone, so it rewrites only its target `a`: used up in the attempt that did
+    not finish, it fires again in the next, which builds its simprocs anew."""
+    print_header("Initial YAML", file)
+    root.print(0, file)
+
+    async def stub_fork(interaction):
+        print_header("Interaction Prompt", file)
+        await interaction.prompt(0, file)
+        assert isinstance(interaction, Interaction_SelectRewriteTargets)
+        return await interaction.answer(AnswerIndexes(indexes=[0]))
+    root.session.launch_interaction = stub_fork
+    root.session.age += 1
+    await root.fill("1", [Rewrite.gen_single({
+        "thought": "Rewrite f a into g (k a) using fg and ha",
+        "using": [{"name": "fg"}, {"name": "ha"}],
+        "use system simplifiers": True,
+        "rewrite goal": True,
+        "rewrite premises": []
+    })])
+    print_header("After Rewrite", file)
+    root.print(0, file, show_warnings=True)
+
+
+@model_test("Simplify_recurring", "Test_Simplify_recurring.thy", 21)
+async def _test_Simplify_recurring(root: Root, file: MyIO):
+    """Rewrite's fallback chain on a term that recurs inside its own result
+    (ai-artifacts/AOA_SIMP_LOOP_PLAN.md, T2): with `p` and `q`, `f a` rewrites to
+    `h (f a)` and on. With the loop detection on it raised an error that escaped
+    the chain; with it off, the attempts end by their bounds and the all-once
+    attempt gives `h (f a)`. Two blocks: one with system simplifiers (both
+    notices), one without (the once notice only)."""
+    print_header("Initial YAML", file)
+    root.print(0, file)
+    for step, name, use_sys in (("1", "with_sys", True), ("2", "without_sys", False)):
+        root.session.age += 1
+        await root.fill(step, [Have.gen_single({
+            "thought": "P holds of f a",
+            "name": name,
+            "statement": {"english": "P holds of f a", "conclusion": "P (f a)"}
+        })])
+        root.session.age += 1
+        await root.fill(f"{step}.1", [Rewrite.gen_single({
+            "thought": "Rewrite f a using p and q",
+            "using": [{"name": "p"}, {"name": "q"}],
+            "use system simplifiers": use_sys,
+            "rewrite goal": True,
+            "rewrite premises": []
+        })])
+    print_header("After both Rewrites", file)
+    root.print(0, file, show_warnings=True)
+
+
+@model_test("Simplify_stateful_targeted", "Test_Simplify_stateful_targeted.thy", 19)
+async def _test_Simplify_stateful_targeted(root: Root, file: MyIO):
+    """Rewrite with targeted simprocs, which the loop detection misjudged
+    (ai-artifacts/AOA_SIMP_LOOP_PLAN.md, T3): `h1` and `h2` each loop alone and
+    are given by name, so the agent picks the target `a` and each rewrites `a`
+    once. The rewriting ends, with no fallback notice; with the detection on, the
+    second rule's step at `a` was taken for a loop."""
+    print_header("Initial YAML", file)
+    root.print(0, file)
+
+    async def stub_fork(interaction):
+        print_header("Interaction Prompt", file)
+        await interaction.prompt(0, file)
+        assert isinstance(interaction, Interaction_SelectRewriteTargets)
+        return await interaction.answer(AnswerIndexes(indexes=[0]))
+    root.session.launch_interaction = stub_fork
+    root.session.age += 1
+    await root.fill("1", [Rewrite.gen_single({
+        "thought": "Rewrite a using h1 and h2",
+        "using": [{"name": "h1"}, {"name": "h2"}],
+        "use system simplifiers": False,
+        "rewrite goal": True,
+        "rewrite premises": []
+    })])
+    print_header("After Rewrite", file)
+    root.print(0, file, show_warnings=True)
+
+
+@model_test("Simplify_stateful_once", "Test_Simplify_stateful_once.thy", 17)
+async def _test_Simplify_stateful_once(root: Root, file: MyIO):
+    """Rewrite with once-simprocs, which the loop detection misjudged
+    (ai-artifacts/AOA_SIMP_LOOP_PLAN.md, T3b): `a = a + 0` and `a = 0 + a`
+    are given as propositions, proved in time, and each loops alone, so the
+    static check turns each into a simproc that fires at most once. The
+    rewriting ends, with no fallback notice; with the detection on, it raised an
+    error."""
+    print_header("Initial YAML", file)
+    root.print(0, file)
+    root.session.age += 1
+    _outcome = await root.fill("1", [Rewrite.gen_single({
+        "thought": "Rewrite a using a = a + 0 and a = 0 + a",
+        "using": [{"proposition": "a = a + 0"}, {"proposition": "a = 0 + a"}],
+        "use system simplifiers": False,
+        "rewrite goal": True,
+        "rewrite premises": []
+    })])
+    print_header("After Rewrite", file)
+    file.write(f"edit failure: {_outcome.failure}\n")
+    root.print(0, file, show_warnings=True)
 
 
 @model_test("Intro_no_intro_bindings", "Test_Intro_no_intro_bindings.thy", 8)
@@ -4224,6 +4334,10 @@ theory_test("GoalHints_Minilang", "Goal_Hints_Test.thy")
 # The configuration option AoA_auto_split (docs/AUTO_INTRO_DECISION.md, section
 # 8): false keeps the split segment from running and records nothing.
 theory_test("AutoSplitOption_Minilang", "Auto_Split_Option_Test.thy")
+
+# The split segment under simp rules with which a term recurs inside its own
+# result (ai-artifacts/AOA_SIMP_LOOP_PLAN.md, T4): it ends with the custom split.
+theory_test("SplitRecurringTerm_Minilang", "Split_Recurring_Term_Test.thy")
 
 # The automatic Intro decision (docs/AUTO_INTRO_DECISION.md, section 7): the
 # three layers on a term and on a state, the exemptions' positions and checks,

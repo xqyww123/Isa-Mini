@@ -162,6 +162,11 @@ exception COMPUTE_RESULT of string * string
 val compute_bindings : Minilang.state -> string list -> string list -> bindings
 val check_need_intro : Minilang.state -> bool
 
+(* For the simplifier attempts of AoA's fallback chains (AUTO_SIMPLIFY, Goal_Preprocess.split_race):
+   ctxt with the loop detection off, where the Isabelle tree provides its option (generic_mksimps),
+   ctxt itself elsewhere. *)
+val without_loop_detection : Proof.context -> Proof.context
+
 (* Classify a proven theorem and register it into the automatic reasoners
    (simpset / classical intro/elim set / splitter) that apply. Used by
    operations that opt into automatic propagation of their resulting fact.
@@ -950,6 +955,52 @@ fun check_need_intro (s:Minilang.state) : bool =
    in Minilang.need_intro st
   end
 
+
+(** Simplifier attempts of the fallback chains (ai-artifacts/AOA_SIMP_LOOP_PLAN.md) **)
+
+(*The loop detection's option and the step bound, where the Isabelle tree provides them
+  (generic_mksimps); NONE elsewhere.  Looked up in the theory where they are used, since a
+  provider may come later than this file.*)
+val get_loop_detection =
+  @{optional_feature Raw_Simplifier.simp_loop_detection :: \<open>bool Config.T\<close>}
+val get_limited_steps =
+  @{optional_feature Simp_Steps.limited ::
+    \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>}
+
+(*The detection would cut a cycle, or raise an error at a recurring term, where the chain must
+  see an attempt that does not finish*)
+fun without_loop_detection ctxt =
+  (case get_loop_detection (Proof_Context.theory_of ctxt) of
+    SOME detection => Config.put detection false ctxt
+  | NONE => ctxt)
+
+(*The simplifier steps an attempt of AUTO_SIMPLIFY may take, where the tree provides
+  Simp_Steps.limited together with the detection's option*)
+val simplify_step_limit =
+  Attrib.setup_config_int \<^binding>\<open>AoA_simplify_step_limit\<close> (K 100000)
+
+exception ATTEMPT_UNFINISHED
+
+(*f ctxt as one attempt of AUTO_SIMPLIFY, on without_loop_detection ctxt: bounded by
+  AoA_simplify_step_limit simplifier steps and by three times the simplify timeout where the tree
+  provides both features, by the simplify timeout elsewhere; ATTEMPT_UNFINISHED where a bound
+  ends it*)
+fun bounded_attempt f ctxt =
+  let
+    val thy = Proof_Context.theory_of ctxt
+    val secs = Config.get ctxt Pre_Simproc.simplify_timeout_seconds
+    val ctxt' = without_loop_detection ctxt
+  in
+    (case (get_loop_detection thy, get_limited_steps thy) of
+      (SOME _, SOME limited) =>
+        (case Timeout.apply (Time.fromSeconds (3 * secs))
+            (limited (Config.get ctxt simplify_step_limit) f) ctxt' of
+          SOME th => th
+        | NONE => raise ATTEMPT_UNFINISHED)
+    | _ => Timeout.apply (Time.fromSeconds secs) f ctxt')
+    handle Timeout.TIMEOUT _ => raise ATTEMPT_UNFINISHED
+  end
+
 fun AUTO_SIMPLIFY
     (counters: counters)
     (simp_thms: thm list)
@@ -1033,9 +1084,6 @@ fun AUTO_SIMPLIFY
           (names, final_counter)
         end)
 
-    (* Execute SIMPLIFY with both naming functions - call operation *)
-    val simplify_timeout = SOME (Time.fromSeconds (Config.get ctxt Pre_Simproc.simplify_timeout_seconds))
-
     (* A target can occur only in a selected premise. Discard a rule if
        any of its targets has disappeared from the requested scope. *)
     val search_terms =
@@ -1046,7 +1094,6 @@ fun AUTO_SIMPLIFY
       List.partition (fn (_, targets) =>
         forall (fn tgt => exists (Term.exists_subterm (fn t => Term.aconv (t, tgt))) search_terms) targets
       ) targeted_thms
-    val targeted_simprocs = Minilang.thms_to_targeted_simprocs ctxt valid_targeted
 
     val fell_back_targets_stale = not (null stale_targeted)
 
@@ -1059,36 +1106,35 @@ fun AUTO_SIMPLIFY
           ctxt (Thm.prop_of meta_eq))
       (Raw_Simplifier.mksimps ctxt thm)
     val (looping_thms, safe_thms) = List.partition thm_loops simp_thms
-    val has_looping = not (null looping_thms)
-    val base_simp_thms = if has_looping then safe_thms else simp_thms
 
-    fun do_simplify thms simprocs use_sys =
-      (Minilang.SIMPLIFY_GOAL_AND_PREMISES
-        thms (simprocs @ targeted_simprocs) use_sys premise_names simplify_goal
-        (SOME naming_prems_fn) (SOME naming_vars_fn) simplify_timeout) s
+    (* An attempt (use_sys, all_once) builds its own stateful simprocs: once-simprocs and targeted
+       ones fire a limited number of times, so a retry must not inherit what an earlier attempt
+       used up. *)
+    fun simplify (use_sys, all_once) =
+      let
+        val (thms, once_simprocs) =
+          if all_once then ([], Looping_Simp.thms_to_once_simprocs ctxt simp_thms)
+          else (safe_thms, Looping_Simp.thms_to_once_simprocs ctxt looping_thms)
+        val simprocs = once_simprocs @ Minilang.thms_to_targeted_simprocs ctxt valid_targeted
+      in
+        Minilang.SIMPLIFY_GOAL_AND_PREMISES thms simprocs use_sys premise_names simplify_goal
+          (SOME naming_prems_fn) (SOME naming_vars_fn) bounded_attempt s
+      end
 
-    fun mk_base_simprocs () =
-      if has_looping then Looping_Simp.thms_to_once_simprocs ctxt looping_thms
-      else []
+    (* The fallback chain: with the system simplifiers if asked, then without, then each rule
+       fired at most once; the last only if some rule is not flagged, or it repeats the one
+       before. An attempt that a bound ends gives way to the next. *)
+    val attempts =
+      (if use_system_simps then [(true, false)] else []) @ [(false, false)] @
+      (if null safe_thms then [] else [(false, true)])
+    fun first_finished [] =
+          raise Minilang.OPR_FAIL (Minilang.PROOF_FAIL,
+            "Simplification did not finish. The rewriting rules may cause an infinite loop.")
+      | first_finished ((attempt as (use_sys, all_once)) :: rest) =
+          (simplify attempt, use_system_simps andalso not use_sys, all_once)
+          handle ATTEMPT_UNFINISHED => first_finished rest
 
-    fun mk_all_once () = Looping_Simp.thms_to_once_simprocs ctxt simp_thms
-
-    val (((params', facts'), s'), fell_back_nosys, fell_back_once) =
-      if use_system_simps
-      then (do_simplify base_simp_thms (mk_base_simprocs ()) true, false, false)
-           handle Timeout.TIMEOUT _ =>
-             ((do_simplify base_simp_thms (mk_base_simprocs ()) false, true, false)
-              handle Timeout.TIMEOUT _ =>
-                ((do_simplify [] (mk_all_once ()) false, true, true)
-                 handle Timeout.TIMEOUT _ =>
-                   raise Minilang.OPR_FAIL (Minilang.PROOF_FAIL,
-                     "Simplification timed out. The rewriting rules may cause an infinite loop.")))
-      else (do_simplify base_simp_thms (mk_base_simprocs ()) false, false, false)
-           handle Timeout.TIMEOUT _ =>
-             ((do_simplify [] (mk_all_once ()) false, false, true)
-              handle Timeout.TIMEOUT _ =>
-                raise Minilang.OPR_FAIL (Minilang.PROOF_FAIL,
-                  "Simplification timed out. The rewriting rules may cause an infinite loop."))
+    val (((params', facts'), s'), fell_back_nosys, fell_back_once) = first_finished attempts
 
     (* Always build and report bindings *)
     val _ =

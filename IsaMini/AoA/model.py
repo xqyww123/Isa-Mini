@@ -1417,7 +1417,7 @@ class Intro_Standardized_Msg(Message):
     pass
 
 class Simplify_Fallback_Nosys_Msg(Message):
-    """The simplification timed out with system simplifiers and succeeded without them."""
+    """The simplification did not finish with system simplifiers and succeeded without them."""
     pass
 
 class Simplify_Fallback_Once_Simproc_Msg(Message):
@@ -10392,12 +10392,12 @@ class Rewrite(Leaf):
                         return indent
                     self.warnings.append(Warning(Warning.Position.HEADER, print_fact_warning))
 
-            # Check for simplify fallback (system simplifiers disabled due to timeout)
+            # Check for simplify fallback (system simplifiers disabled: the rewriting did not finish)
             fallback_msgs = [m for m in messages if isinstance(m, Simplify_Fallback_Nosys_Msg)]
             if fallback_msgs:
                 self.use_system_simplifiers = False
                 self.warnings.append(Warning(Warning.Position.HEADER,
-                    "System simplifiers caused a timeout and were disabled for this step."))
+                    "With system simplifiers the rewriting did not finish (the rules may loop), so they were disabled for this step."))
 
             # Check for once-simproc fallback (rules limited to fire at most once)
             once_msgs = [m for m in messages if isinstance(m, Simplify_Fallback_Once_Simproc_Msg)]

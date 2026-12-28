@@ -1,0 +1,61 @@
+--------------------------------------------------
+Initial YAML
+--------------------------------------------------
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P (f a)
+proof: empty
+Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
+--------------------------------------------------
+After both Rewrites
+--------------------------------------------------
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P (f a)
+proof:
+  - step id: 1
+    thought: P holds of f a
+    operation: Have
+    statement:
+      english: P holds of f a
+      conclusion: P (f a)
+    name: with_sys
+    proof:
+      - step id: 1.1
+        thought: Rewrite f a using p and q
+        operation: Rewrite
+        using:
+          - p: f ?x = g ?x
+          - q: g ?x = h (f ?x)
+        targets:
+          - the goal
+        goal changes into:
+          P (h (f a))
+        notice:
+          - With system simplifiers the rewriting did not finish (the rules may loop), so they were disabled for this step.
+          - Rewriting rules caused a loop; each rule was limited to fire at most once.
+    Unfinished Proof! Call command `edit` with action `fill` and target step `1.2` to provide the proof for the following goal.
+    pending proof goal:
+      P (h (f a))
+  - step id: 2
+    thought: P holds of f a
+    operation: Have
+    statement:
+      english: P holds of f a
+      conclusion: P (f a)
+    name: without_sys
+    proof:
+      - step id: 2.1
+        thought: Rewrite f a using p and q
+        operation: Rewrite
+        using:
+          - p: f ?x = g ?x
+          - q: g ?x = h (f ?x)
+        targets:
+          - the goal
+        goal changes into:
+          P (h (f a))
+        notice:
+          - Rewriting rules caused a loop; each rule was limited to fire at most once.
+    Unfinished Proof! Call command `edit` with action `fill` and target step `2.2` to provide the proof for the following goal.
+    pending proof goal:
+      P (h (f a))
+Unfinished Proof! Call command `edit` with action `fill` and target step `3` to provide the proof.

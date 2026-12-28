@@ -136,7 +136,7 @@ val resolve_simplify_premises : Proof.context -> string list -> thm list
 val SIMPLIFY_GOAL_AND_PREMISES : thm list -> simproc list -> bool -> string list -> bool
         -> (term list -> string list) option
         -> ((string * typ) list -> string list) option
-        -> Time.time option
+        -> ((Proof.context -> thm) -> Proof.context -> thm)
         -> state -> items * state
 val SIMPLIFY_GOAL_AND_PREMISES'' : fact list -> bool -> string list -> bool -> operation
 val SIMPLIFY_CMD : command
@@ -2433,7 +2433,7 @@ fun SIMPLIFY_GOAL_AND_PREMISES'
     (simplify_goal: bool)
     (naming_fn_opt: (term list -> string list) option)
     (naming_vars_fn_opt: ((string * typ) list -> string list) option)
-    (timeout: Time.time option)
+    (attempt: (Proof.context -> thm) -> Proof.context -> thm)
     (origin as (ctxt, HHF (st0, items) :: S)) =
   let
     (* 1. Retrieve premises by name from context *)
@@ -2465,16 +2465,15 @@ fun SIMPLIFY_GOAL_AND_PREMISES'
       ) |> fold Simplifier.add_proc extra_simprocs
         |> Simplifier.add_cong @{thm NO_SIMP_cong}
 
-    (* 5. Apply simplification using conversion *)
-    fun do_clarsimp () =
-      (CHANGED_PROP (Clasimp.clarsimp_tac (Smart_Split.add_smart_split simp_ctxt) 1) st_protected |> Seq.hd
+    (* 5. Apply simplification, on the context that `attempt` hands over (the caller's
+       bounds; I for none) *)
+    fun do_clarsimp simp_ctxt' =
+      (CHANGED_PROP (Clasimp.clarsimp_tac (Smart_Split.add_smart_split simp_ctxt') 1) st_protected |> Seq.hd
        handle Option.Option =>
          raise OPR_FAIL (PROOF_FAIL,
            "The simplification made no progress."))
       |> Config.get ctxt auto_deconflict_bound ? deconflict_bound_names_thm
-    val st_simplified =
-      case timeout of SOME t => Timeout.apply t do_clarsimp ()
-                    | NONE => do_clarsimp ()
+    val st_simplified = attempt do_clarsimp simp_ctxt
   in
     (* If clarsimp completely solved the goal (e.g. a contradictory premise),
        skip the wrap/INTRO/unwrap steps — mirrors the SKIP_SUCCESS pattern in CRUSH' *)
@@ -2548,9 +2547,9 @@ fun SIMPLIFY_GOAL_AND_PREMISES
     simplify_goal
     naming_fn_opt
     naming_vars_fn_opt
-    timeout =
+    attempt =
   OPR_with_ret (fn s =>
-    let val (items, s') = SIMPLIFY_GOAL_AND_PREMISES' simp_facts extra_simprocs use_system_simps premise_names simplify_goal naming_fn_opt naming_vars_fn_opt timeout s
+    let val (items, s') = SIMPLIFY_GOAL_AND_PREMISES' simp_facts extra_simprocs use_system_simps premise_names simplify_goal naming_fn_opt naming_vars_fn_opt attempt s
         val _ = report_goal s'
      in (items, s')
     end)
@@ -2563,7 +2562,7 @@ fun SIMPLIFY_GOAL_AND_PREMISES''
     simplify_goal =
   OPR (fn (ctxt, SK) =>
     let val simp_facts = maps (Attrib.eval_thms ctxt o single) raw_simp_facts
-        val (_, s') = SIMPLIFY_GOAL_AND_PREMISES' simp_facts [] use_system_simps premise_names simplify_goal NONE NONE NONE (ctxt, SK)
+        val (_, s') = SIMPLIFY_GOAL_AND_PREMISES' simp_facts [] use_system_simps premise_names simplify_goal NONE NONE I (ctxt, SK)
         val _ = report_goal s'
      in s'
     end)

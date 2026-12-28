@@ -1,0 +1,37 @@
+--------------------------------------------------
+Initial YAML
+--------------------------------------------------
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P a
+proof: empty
+Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
+--------------------------------------------------
+Interaction Prompt
+--------------------------------------------------
+Rule 'h1' (a = f a) would cause infinite rewriting.
+To use this rule safely, select which specific subterm to rewrite:
+  0. a
+Call `answer_indexes` with the `indexes` of the subterm to rewrite, or with empty `indexes` to drop this rule.
+Rule 'h2' (a = g a) would cause infinite rewriting.
+To use this rule safely, select which specific subterm to rewrite:
+  0. a
+Call `answer_indexes` with the `indexes` of the subterm to rewrite, or with empty `indexes` to drop this rule.
+--------------------------------------------------
+After Rewrite
+--------------------------------------------------
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P a
+proof:
+  - step id: 1
+    thought: Rewrite a using h1 and h2
+    operation: Rewrite
+    using:
+      - h1: a = f a
+      - h2: a = g a
+    targets:
+      - the goal
+    goal changes into:
+      P (g (f a))
+Unfinished Proof! Call command `edit` with action `fill` and target step `2` to provide the proof for the following goal.
+pending proof goal:
+  P (g (f a))

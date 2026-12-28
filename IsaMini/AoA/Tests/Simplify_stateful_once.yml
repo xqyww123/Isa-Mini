@@ -1,0 +1,27 @@
+--------------------------------------------------
+Initial YAML
+--------------------------------------------------
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P a
+proof: empty
+Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
+--------------------------------------------------
+After Rewrite
+--------------------------------------------------
+edit failure: None
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: P a
+proof:
+  - step id: 1
+    thought: Rewrite a using a = a + 0 and a = 0 + a
+    operation: Rewrite
+    using:
+      - a = a + 0
+      - a = 0 + a
+    targets:
+      - the goal
+    goal changes into:
+      P ((0 :: nat) + (a + (0 :: nat)))
+Unfinished Proof! Call command `edit` with action `fill` and target step `2` to provide the proof for the following goal.
+pending proof goal:
+  P ((0 :: nat) + (a + (0 :: nat)))
