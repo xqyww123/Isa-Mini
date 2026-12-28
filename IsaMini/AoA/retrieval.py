@@ -583,11 +583,13 @@ def _format_search_summary(q: dict, total: int, k: int, new: int,
     k_shown = f" {k} shown" if k < total else ""
     more = _more_available_clause(q, total, k)
     if verbose:
-        tail = f"{new} new, {before} shown earlier are not shown again{names_suffix}{end}"
-        line = f"{total} entities match the filters{k_shown} — {tail}" if show_xx else tail
+        tail = (f"{new} new, {before} shown earlier {'is' if before == 1 else 'are'} not shown "
+                f"again{names_suffix}{end}")
+        matches = "entity matches" if total == 1 else "entities match"
+        line = f"{total} {matches} the filters{k_shown} — {tail}" if show_xx else tail
         return line + more
     tail = f"{new} new, {before} shown earlier{names_suffix}{end}"
-    line = f"{total} match{k_shown} — {tail}" if show_xx else tail
+    line = f"{total} {'matches' if total == 1 else 'match'}{k_shown} — {tail}" if show_xx else tail
     return line + more
 
 

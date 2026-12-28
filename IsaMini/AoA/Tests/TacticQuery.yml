@@ -26,7 +26,7 @@ direct: proof tactic, pattern-only, name_contains Simp
 is_error: False
 - simp
   rewrite the goal with the simplifier
-1 entities match the filters — 1 new, 0 shown earlier are not shown again.
+1 entity matches the filters — 1 new, 0 shown earlier are not shown again.
 --------------------------------------------------
 direct: exact_name of the prompt entry
 --------------------------------------------------
