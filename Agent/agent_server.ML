@@ -1869,8 +1869,7 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
                       edit-time prefilter rejects what execution would reject. *)
                    val _ = MiniLang_Agent.reject_undeclared_frees
                              "Prove-in-time" "fact statement" s0 [prop]
-                   val (props', inner) = Variable.import_terms true [prop] ctxt
-                   val goal = Goal.init (Thm.cterm_of inner (hd props'))
+                   val (goal, inner) = MiniLang_Agent.prove_in_time_goal prop ctxt
                in case Seq.pull (Phi_Sledgehammer_Solver.fast_mepo_tac (Time.fromSeconds 3) inner 1 goal)
                     of SOME _ => NONE
                      | NONE => SOME "Proof failed"

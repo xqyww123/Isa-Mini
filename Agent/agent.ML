@@ -167,6 +167,11 @@ val check_need_intro : Minilang.state -> bool
    Raw_Simplifier.catch_loop (generic_mksimps); f ctxt elsewhere.  f must force its result. *)
 val detecting_loops : (Proof.context -> thm option) -> Proof.context -> thm option
 
+(* The goal of a statement proved in time (FactInTime, and the edit-time validator that mirrors
+   it) and the context its proof runs in: prop's schematic variables fixed, the simplifier's loop
+   detection at "skip" where the Isabelle tree provides it. *)
+val prove_in_time_goal : term -> Proof.context -> thm * Proof.context
+
 (* Classify a proven theorem and register it into the automatic reasoners
    (simpset / classical intro/elim set / splitter) that apply. Used by
    operations that opt into automatic propagation of their resulting fact.
@@ -1253,6 +1258,12 @@ exception TACTIC_TIMES of Phi_Proof_Store.times
    3 s of slack, kept apart from the store's 1 s by decision (2026-09-07). *)
 val embedded_replay_limits = Phi_Proof_Store.replay_limits_with (Time.fromSeconds 3)
 
+fun prove_in_time_goal prop ctxt =
+  let
+    val (prop', inner) =
+      ctxt |> put_loop_detection "skip" |> yield_singleton (Variable.import_terms true) prop
+  in (Goal.init (Thm.cterm_of inner prop'), inner) end
+
 (* Resolve FactInTime: prove the statement, register in context, return FactByName.
    FactByName passes through unchanged. Threads updated context via fold.
    The assigned name comes from the FactInTime tuple (set by Python).
@@ -1266,13 +1277,11 @@ fun pre_resolve_fact _ (FactByName fref) ctxt = (fref, ctxt)
   | pre_resolve_fact exec_mode (FactInTime (assigned_name, prop, recorded)) ctxt =
       let
           (* `prop` may contain schematic vars (parsed via read_prop_schematic).
-             import_terms fixes them (term Vars -> Frees, type Vars -> TFrees)
+             prove_in_time_goal fixes them (term Vars -> Frees, type Vars -> TFrees)
              into `inner`; `ctxt` (outer) is the pre-import context, so the later
              export generalizes ONLY these freshly-fixed vars, never the prop's
              pre-existing locals. With no schematic, import/export are no-ops. *)
-          val (props', inner) = Variable.import_terms true [prop] ctxt
-          val prop' = hd props'
-          val goal = Goal.init (Thm.cterm_of inner prop')
+          val (goal, inner) = prove_in_time_goal prop ctxt
           (* The search half of fast_mepo_tac (same pool, same max_facts
              config), but keeping the rendered proof text fast_mepo_tac keeps
              internal — the recorder has to report that text (fast_mepo_tac in

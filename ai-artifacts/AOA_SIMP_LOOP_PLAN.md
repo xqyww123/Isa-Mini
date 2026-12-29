@@ -11,8 +11,9 @@ those of the f4e21f3 baseline (`aoa_simp_loop_review/full_daily_80513d3_s1.txt`)
 (`aoa_simp_loop_review/s1/review_s1_judge.md`, its one comment fix applied, no re-review). E4 and stage II implemented
 and passed code review (`aoa_simp_loop_review/stage2_impl/review_code_judge.md`, its fixes applied, no re-review);
 section 7 step 7 checked: 413/418, the 5 failures those of the S1 baseline with the same diffs
-(`aoa_simp_loop_review/stage2_impl/full_daily_80513d3_stage2.txt`); E4 committed (Isa-Mini d344e33), stage II in the
-next commit. E8 (section 8.3) decided, not yet implemented.
+(`aoa_simp_loop_review/stage2_impl/full_daily_80513d3_stage2.txt`); committed (Isa-Mini d344e33 E4, 474a6cc stage II).
+E8 (section 8.3) implemented and passed code review (`stage2_impl/review_e8_judge.md`, its nits applied, no re-review;
+no whole-suite rerun needed): the 24 prove-in-time tests pass; probe `stage2_impl/pit_probe/`.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
@@ -325,7 +326,7 @@ Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_ju
     `HAMMER` gives has the context's own setting back (`Config.restore`), so `"skip"` does not reach later steps.
 - E8. The prove-in-time path (8.1) runs under `"skip"` (a Fable agent, `stage2_impl/Q1_prove_in_time_fable.md`; the
   owner, 2026-12-29: 「批准」): `pre_resolve_fact`'s search, the replay of its record and the fallback search, and the
-  edit-time validator, through one helper exported from `MINILANG_AGENT` (its name settled in code review).
+  edit-time validator, through one helper exported from `MINILANG_AGENT`, `prove_in_time_goal`.
   - The validator mirrors execution, so the two change in one commit.
   - The value goes on the context the proof runs on; only the proved theorem leaves it, so nothing is restored.
   - It needs only `put_loop_detection` (E4), not `catch_loop` or concept's version. Records need no migration.
