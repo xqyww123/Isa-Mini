@@ -8,8 +8,11 @@ Stage II re-derived 2026-12-29 under the detection the owner decided (generic_mk
 review (`aoa_simp_loop_review/stage2/review_stage2_judge.md`, no re-review); its open points decided (O1, O2, E7).
 Daily moved to 80513d3, which has 170252d. S1 (section 8.2) checked there by the whole suite: 412/418, the 6 failures
 those of the f4e21f3 baseline (`aoa_simp_loop_review/full_daily_80513d3_s1.txt`); code review passed
-(`aoa_simp_loop_review/s1/review_s1_judge.md`, its one comment fix applied, no re-review). E4 and stage II not yet
-implemented.
+(`aoa_simp_loop_review/s1/review_s1_judge.md`, its one comment fix applied, no re-review). E4 and stage II implemented
+and passed code review (`aoa_simp_loop_review/stage2_impl/review_code_judge.md`, its fixes applied, no re-review);
+section 7 step 7 checked: 413/418, the 5 failures those of the S1 baseline with the same diffs
+(`aoa_simp_loop_review/stage2_impl/full_daily_80513d3_stage2.txt`); E4 committed (Isa-Mini d344e33), stage II in the
+next commit. E8 (section 8.3) decided, not yet implemented.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
@@ -95,8 +98,8 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 - D6. Tests: the two failing tests keep their fixtures and goldens; new cases in section 5.
 - D7. Both agent-facing texts that name a timeout get cause-neutral wordings (section 6).
 - D8. Stage II, the owner's direction, re-derived 2026-12-29 under the detection the owner decided (section 8): where
-  the tree provides the option and `catch_loop` and Concept is not loaded, the two chains run under `"error"` and take
-  `LOOP` as an unfinished attempt or stage; `COMPUTE` and `Obvious` run under `"skip"`. The owner left the shapes to the
+  the tree provides the option and `catch_loop`, the two chains run under `"error"` and take `LOOP` as an unfinished
+  attempt or stage; `COMPUTE` and `Obvious` run under `"skip"`. The owner left the shapes to the
   review: 「这些似乎都是实现相关的事项，需要我来决策吗？」.
 
 ## 3. What AoA relies on in `Simp_Steps.limited` (as its README documents it)
@@ -240,7 +243,8 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
    needs neither `W` nor `catch_loop`, may land as its own commit.
 7. Stage II (section 8), never in S1's commit: code review, then the whole suite on the same daily against a baseline of
    stage I with S1 just before the change: no failure beyond it; any difference is a defect of the stage II change, or of
-   the detection, which goes to generic_mksimps. Then section 8's probes.
+   the detection, which goes to generic_mksimps. Then section 8's probes. Where Concept is loaded, stage II needs concept
+   at e36eca3 or later (O1); a release of stage II comes no earlier than one of concept with e36eca3.
 
 ## 8. S1 and stage II under the decided detection (re-derived 2026-12-29)
 
@@ -265,7 +269,8 @@ Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_ju
   provided); `Raw_Simplifier.catch_loop`; `Simp_Steps.limited`.
 - The daily move that brings 170252d turns the detection off for every simplifier call outside the chains (the old bool
   default is `true`, the new one `"none"`): on loops, `COMPUTE`, the plain Minilang commands and `Obvious` go from the cut
-  to stock's behaviour, unless set.
+  to stock's behaviour, unless set; so does AoA's prove-in-time path (`pre_resolve_fact`'s search and the replay of its
+  records in agent.ML; the edit-time validator `validate_prove_in_time` in agent_server.ML).
 - The owner's assumption (2026-12-29), a general one: more quota never makes a system worse; a smaller quota never makes
   it suddenly better, and designs never count on that (「quota 越多一个系统的表现效果越好，quota 越小，系统的表现不会突然变好。
   即便实际上是可能的，在设计时我们也始终不考虑突然变好的情况，始终假设这条单调性质」).
@@ -285,17 +290,15 @@ Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_ju
 
 ### 8.3 Stage II
 
-- E1. One function in agent.ML, `W : (Proof.context -> thm option) -> Proof.context -> thm option`, replaces
-  `without_loop_detection` in the signature and in preprocess.ML (its name is settled in code review). It sets the
+- E1. One function in agent.ML, `W : (Proof.context -> thm option) -> Proof.context -> thm option`, named
+  `detecting_loops` in code review, replaces `without_loop_detection` in the signature and in preprocess.ML. It sets the
   detection and catches `LOOP` in one place (the README's idiom):
-  - the option and `catch_loop` both provided, and Concept not loaded (`Minilang_Concept_Hooks.package ctxt` is `NONE`,
-    O1): `catch_loop (fn () => f (Config.put option "error" ctxt)) (K NONE) ()`;
-  - the option provided otherwise: `f (Config.put option "none" ctxt)`;
-  - the option absent: `f ctxt`.
+  - `catch_loop` provided: `catch_loop (fn () => f (Config.put option "error" ctxt)) (K NONE) ()`;
+  - otherwise: `f ctxt` (the option and `catch_loop` come together, from 170252d).
   - The function given to `W` forces its result inside (`SINGLE`, `Seq.hd`): a lazy sequence returned out of `W` would
     let `LOOP` escape later.
-  - One place decides the value from the option, Concept and the wanted value: `"error"` with the catch for the chains,
-    `"skip"` without it for E4 and E7.
+  - One setter, `put_loop_detection`, puts the wanted value where the option is provided: `"error"` with the catch for
+    the chains, `"skip"` without it for E4 and E7.
 - E2. `AUTO_SIMPLIFY`'s attempt: `Timeout.apply backstop (W (limited N f)) ctxt`; `NONE` gives `ATTEMPT_UNFINISHED`; the
   stock branch stays. The step bound and the backstop stay for the loops the detection does not report (growing terms,
   recursion through conditions, recurrence only in a nested call, loops through a procedure that gives a rule every
@@ -311,12 +314,21 @@ Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_ju
   neither `catch_loop` nor `W`, so it may land as its own commit right after S1.
 - E5. The one request stage II adds: `Raw_Simplifier.catch_loop` at `(unit -> thm option) -> (unit -> thm option) -> unit
   -> thm option` (the README's instance), used only in `W`.
-- E6. Out of scope: `Looping_Simp.add_once_simprocs`; the plain Minilang commands keep the context's setting.
+- E6. Out of scope: `Looping_Simp.add_once_simprocs`; the plain Minilang commands keep the context's setting, and so
+  does `prove_premise` (library/aux.ML, used by xOF).
 - E7. `Obvious` (the owner, 2026-12-29: 「保持 skip」; the place: 「赞同在 Isa-Mini 里设」): the context that AoA's `HAMMER`
-  hands to the prover (`Phi_Sledgehammer_Solver.auto`) runs under `"skip"` where the option is provided and Concept is
-  not loaded, `"none"` where Concept is loaded, and as it is where the option is absent. Every simplifier call inside
-  `Obvious` then cuts a cycle instead of running into its timeout; a run that ends under `"none"` gives the same result;
-  replays of recorded proofs run in the same context. auto_sledgehammer is not changed.
+  hands to the prover (`Phi_Sledgehammer_Solver.auto`) runs under `"skip"` where the option is provided, and as it is
+  where the option is absent. Every simplifier call inside `Obvious` then cuts a cycle instead of running into its
+  timeout; a run that ends under `"none"` gives the same result; replays of recorded proofs run in the same context.
+  auto_sledgehammer is not changed.
+  - The value is put on the state's context for the search and the replay of the cached proof alike; the state that
+    `HAMMER` gives has the context's own setting back (`Config.restore`), so `"skip"` does not reach later steps.
+- E8. The prove-in-time path (8.1) runs under `"skip"` (a Fable agent, `stage2_impl/Q1_prove_in_time_fable.md`; the
+  owner, 2026-12-29: 「批准」): `pre_resolve_fact`'s search, the replay of its record and the fallback search, and the
+  edit-time validator, through one helper exported from `MINILANG_AGENT` (its name settled in code review).
+  - The validator mirrors execution, so the two change in one commit.
+  - The value goes on the context the proof runs on; only the proved theorem leaves it, so nothing is restored.
+  - It needs only `put_loop_detection` (E4), not `catch_loop` or concept's version. Records need no migration.
 - Cost: with the detection on, each rewrite step walks and hashes its redex once more and updates a table, the order of
   the eta conversion stock does at each term. Measured (checked): 170252d's code review (`loop_misfire/code_review/
   builds.txt`): 1,023-node traversal under Main's simpset, `"none"` 4.760 ms, `"error"` 4.788 ms, `"skip"` 4.775 ms; a
@@ -331,9 +343,9 @@ and step 7's whole-suite run is the run check)
 - R1. A nested call that loops and is cut off by its own bound or timeout while the outer work goes on: under `"error"`
   `LOOP` escapes it and the attempt fails (falls back); under `"skip"` the loop is cut there instead.
   - Without Concept: none found (every bound inside the chains is checked before its work starts, or is AoA's own).
-  - With Concept: its closings and searches (`closing_rewrite`, `within_bounds`, `counting_alone`, concept B1's) take the
-    caller's option; its selector runs will put `"skip"` themselves (concept A, agreed with concept E, after mksimps'
-    merge); `concept_match.ML` is no simplifier run.
+  - With Concept: from concept e36eca3 its selector runs and its closings put `"skip"` on their own contexts
+    (`put_selector_simpset`, `put_closing_simpset`; the latter also for `solver_context_of`, so for `within_bounds`);
+    `counting_alone` bounds goals, not steps; `concept_match.ML` is no simplifier run. So none found either.
 - R2. A procedure whose answer changes within one call (`concept_fact`'s answers depend on the room left in the counters
   and on earlier searches): ruled out by the owner's assumption (8.1); a run that ends under `"none"` only because a
   procedure answers no once the room has shrunk need not be kept. Left: concept B1's known gap (a question asked while a
@@ -347,8 +359,8 @@ and step 7's whole-suite run is the run check)
 
 - O1. The Concept gate in E1's one place, for `"error"` and `"skip"` alike; its only reason is R1 (the owner,
   2026-12-29: 「按这三点做，可以」). It goes when concept's bounded units put a value of their own on their contexts (the
-  selector runs: concept A; the closings and searches: concept B1, later). Concept has been told; under the owner's
-  assumption P2 is not needed.
+  selector runs: concept A; the closings and searches: concept B1). Met by concept e36eca3 (2026-12-29, R1), so the gate
+  is gone for both values; under the owner's assumption P2 is not needed.
 - O2. `COMPUTE` under `"skip"`: the owner's suggestion, confirmed by a Fable agent with a neutral brief. On a cycle it
   gives the cut value at once, with the rest simplified, for `eval_conv` to work on; a recurring term gives a plain
   `ERROR`, which the existing handler maps to the identity; it keeps what `COMPUTE` gets on the shared tree today, minus

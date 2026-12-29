@@ -93,16 +93,18 @@ fun try_tac_timeout time tac st =
   Timeout.apply time (fn () => SINGLE tac st) ()
   handle Timeout.TIMEOUT _ => NONE
 
-(* The two simplifying stages, shared by the race and the replay methods (D41). The loop
-   detection is off where the tree provides its option, so a loop runs into the stage's timeout as
-   on stock Isabelle, instead of being cut or raising an error that escapes the race
-   (ai-artifacts/AOA_SIMP_LOOP_PLAN.md). *)
-fun split_auto_tac ctxt =
-  Clasimp.auto_tac (Smart_Split.add_smart_split (MiniLang_Agent.without_loop_detection ctxt))
+(* The two simplifying stages, shared by the race and the replay methods (D41): the first result
+   of the stage's tactic, under MiniLang_Agent.detecting_loops, so that a loop the simplifier
+   reports fails the stage at once and the race goes on as on a timeout; where the tree cannot
+   report it, the loop runs into the stage's timeout (ai-artifacts/AOA_SIMP_LOOP_PLAN.md). *)
+fun split_stage_tac stage_tac ctxt st =
+  MiniLang_Agent.detecting_loops
+    (fn ctxt' => SINGLE (stage_tac (Smart_Split.add_smart_split ctxt')) st) ctxt
+  |> the_list |> Seq.of_list
 
-fun split_clarsimp_tac ctxt =
-  ALLGOALS (Clasimp.clarsimp_tac
-    (Smart_Split.add_smart_split (MiniLang_Agent.without_loop_detection ctxt)))
+fun split_auto_tac ctxt = split_stage_tac Clasimp.auto_tac ctxt
+
+fun split_clarsimp_tac ctxt = split_stage_tac (ALLGOALS o Clasimp.clarsimp_tac) ctxt
 
 (* The race itself, shared by the tactic and the recording entry. *)
 datatype split_outcome =

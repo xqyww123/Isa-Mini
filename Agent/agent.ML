@@ -163,9 +163,9 @@ val compute_bindings : Minilang.state -> string list -> string list -> bindings
 val check_need_intro : Minilang.state -> bool
 
 (* For the simplifier attempts of AoA's fallback chains (AUTO_SIMPLIFY, Goal_Preprocess.split_race):
-   ctxt with the loop detection off, where the Isabelle tree provides its option (generic_mksimps),
-   ctxt itself elsewhere. *)
-val without_loop_detection : Proof.context -> Proof.context
+   f on ctxt, NONE as soon as the simplifier reports a loop, where the Isabelle tree provides
+   Raw_Simplifier.catch_loop (generic_mksimps); f ctxt elsewhere.  f must force its result. *)
+val detecting_loops : (Proof.context -> thm option) -> Proof.context -> thm option
 
 (* Classify a proven theorem and register it into the automatic reasoners
    (simpset / classical intro/elim set / splitter) that apply. Used by
@@ -958,23 +958,42 @@ fun check_need_intro (s:Minilang.state) : bool =
 
 (** Simplifier loops (ai-artifacts/AOA_SIMP_LOOP_PLAN.md) **)
 
-(*The loop detection's option and the step bound, where the Isabelle tree provides them
-  (generic_mksimps); NONE elsewhere.  Looked up in the theory where they are used, since a
-  provider may come later than this file.*)
+(*The loop detection's option, the catch of its LOOP and the step bound, where the Isabelle
+  tree provides them (generic_mksimps); NONE elsewhere.  Looked up in the theory where they are
+  used, since a provider may come later than this file.*)
 val get_loop_detection =
   @{optional_feature Raw_Simplifier.loop_detection :: \<open>string Config.T\<close>}
 val get_limited_steps =
   @{optional_feature Simp_Steps.limited ::
     \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>}
+val get_catch_loop =
+  @{optional_feature Raw_Simplifier.catch_loop ::
+    \<open>(unit -> thm option) -> (unit -> thm option) -> unit -> thm option\<close>}
 
-(*ctxt with the loop detection at value, where the tree provides its option*)
-fun put_loop_detection value ctxt =
+local
+
+fun map_loop_detection f ctxt =
   (case get_loop_detection (Proof_Context.theory_of ctxt) of
-    SOME detection => Config.put detection value ctxt
+    SOME detection => f detection ctxt
   | NONE => ctxt)
 
-(*"none", whatever the context sets: the chains need a loop to run into their bounds*)
-val without_loop_detection = put_loop_detection "none"
+in
+
+(*ctxt with the loop detection at value, where the tree provides its option*)
+fun put_loop_detection value = map_loop_detection (fn detection => Config.put detection value)
+
+(*ctxt with the loop detection as ctxt0 has it*)
+fun restore_loop_detection ctxt0 =
+  map_loop_detection (fn detection => Config.restore detection ctxt0)
+
+end
+
+(*Under "error" a reported loop ends f at once; a LOOP raised after f returns would escape the
+  catch*)
+fun detecting_loops f ctxt =
+  (case get_catch_loop (Proof_Context.theory_of ctxt) of
+    SOME catch_loop => catch_loop (fn () => f (put_loop_detection "error" ctxt)) (K NONE) ()
+  | NONE => f ctxt)
 
 (*The simplifier steps an attempt of AUTO_SIMPLIFY may take, where the tree provides
   Simp_Steps.limited together with the detection's option*)
@@ -983,23 +1002,22 @@ val simplify_step_limit =
 
 exception ATTEMPT_UNFINISHED
 
-(*f ctxt as one attempt of AUTO_SIMPLIFY, on without_loop_detection ctxt: bounded by
+(*f ctxt as one attempt of AUTO_SIMPLIFY, under detecting_loops: bounded by
   AoA_simplify_step_limit simplifier steps and by three times the simplify timeout where the tree
-  provides both features, by the simplify timeout elsewhere; ATTEMPT_UNFINISHED where a bound
-  ends it*)
+  provides Simp_Steps.limited and the detection's option, by the simplify timeout elsewhere;
+  ATTEMPT_UNFINISHED where a bound or a reported loop ends it*)
 fun bounded_attempt f ctxt =
   let
     val thy = Proof_Context.theory_of ctxt
     val secs = Config.get ctxt Pre_Simproc.simplify_timeout_seconds
-    val ctxt' = without_loop_detection ctxt
+    val (timeout, bounded) =
+      (case (get_loop_detection thy, get_limited_steps thy) of
+        (SOME _, SOME limited) => (3 * secs, limited (Config.get ctxt simplify_step_limit) f)
+      | _ => (secs, SOME o f))
   in
-    (case (get_loop_detection thy, get_limited_steps thy) of
-      (SOME _, SOME limited) =>
-        (case Timeout.apply (Time.fromSeconds (3 * secs))
-            (limited (Config.get ctxt simplify_step_limit) f) ctxt' of
-          SOME th => th
-        | NONE => raise ATTEMPT_UNFINISHED)
-    | _ => Timeout.apply (Time.fromSeconds secs) f ctxt')
+    (case Timeout.apply (Time.fromSeconds timeout) (detecting_loops bounded) ctxt of
+      SOME th => th
+    | NONE => raise ATTEMPT_UNFINISHED)
     handle Timeout.TIMEOUT _ => raise ATTEMPT_UNFINISHED
   end
 
@@ -1125,7 +1143,7 @@ fun AUTO_SIMPLIFY
 
     (* The fallback chain: with the system simplifiers if asked, then without, then each rule
        fired at most once; the last only if some rule is not flagged, or it repeats the one
-       before. An attempt that a bound ends gives way to the next. *)
+       before. An attempt that a bound or a reported loop ends gives way to the next. *)
     val attempts =
       (if use_system_simps then [(true, false)] else []) @ [(false, false)] @
       (if null safe_thms then [] else [(false, true)])
@@ -1871,7 +1889,9 @@ fun interpret_recorded recorded (config as (_, _, counters, exec_mode)) cmd s =
         let
           val ctxt0 = Minilang.context_of s
           val (ctxt_r, ovr) = resolve_to_override exec_mode ctxt0 facts
-          val s_resolved = Minilang.map_context (K ctxt_r) s
+          (*The search and the replay of its record cut a cycle of the simplifier; the state
+            they give has ctxt_r's setting back*)
+          val s_resolved = Minilang.map_context (K (put_loop_detection "skip" ctxt_r)) s
 
           fun hammer_live () = (
             Timeout.apply (Time.fromSeconds 1200) (fn () =>
@@ -1938,7 +1958,8 @@ fun interpret_recorded recorded (config as (_, _, counters, exec_mode)) cmd s =
                   "Cached proof did not close the selected goal"))
             end
 
-        in case (cached_proof, exec_mode) of
+        in
+          (case (cached_proof, exec_mode) of
             (SOME (prf, times), _) =>
               if prf = "" then
                 (case exec_mode of
@@ -1956,7 +1977,8 @@ fun interpret_recorded recorded (config as (_, _, counters, exec_mode)) cmd s =
           | (NONE, LIVE) => hammer_live ()
           | (NONE, REPLAY) =>
               raise Minilang.OPR_FAIL (Minilang.PROOF_FAIL,
-                "No cached proof available and replay mode forbids sledgehammer")
+                "No cached proof available and replay mode forbids sledgehammer"))
+          |> Minilang.map_context (restore_loop_detection ctxt_r)
         end
     | INTRO (opt_bindings, allow_fallback) =>
         #2 (AUTO_INTRO counters opt_bindings allow_fallback s)
