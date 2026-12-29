@@ -9967,7 +9967,7 @@ class Interaction_SelectRewriteTargets(Interaction):
         self.fact_names = fact_names
     async def prompt(self, indent: int, file: MyIO) -> None:
         for fact_idx, rule_pretty, matches in self.looping_rules:
-            fact_name = self.fact_names[fact_idx] if fact_idx < len(self.fact_names) else f"rule {fact_idx}"
+            fact_name = self.fact_names[fact_idx]
             print_indent(indent, file)
             file.write(f"Rule '{fact_name}' ({rule_pretty}) would cause infinite rewriting.\n")
             if matches:
@@ -10243,6 +10243,13 @@ class Rewrite(Leaf):
     def _fixed_facts_after_me(self, ret: Hyps) -> Hyps:
         return self._fixed_facts_at_me(ret)
 
+    def _facts_with_targets(self) -> list[tuple[IsabelleFact, list[lambda_term] | None]]:
+        """`using` with each fact's chosen targets; the rules the agent dropped
+        (targets `[]`) are left out."""
+        using = self.using or []
+        return [(f, t) for f, t in zip(using, self.fact_targets or [None] * len(using))
+                if t != []]
+
     def the_operation(self) -> 'Minilang_Operation | FailureReason':
         if not self.rewrite_goal and not self.rewrite_premises:
             return FailureReason(
@@ -10257,16 +10264,8 @@ class Rewrite(Leaf):
             var_bindings = [(vb.internal_varname.ascii, vb.external_varname.ascii, vb.type.ascii) for vb in self.bindings[0]]
             fact_bindings = [(fb.expr, fb.name.ascii, fb.pretty.ascii) for fb in self.bindings[1]]
             bindings = (var_bindings, fact_bindings)
-        # Build per-fact targets for the operation.
-        # Filter out facts with empty target lists (user chose to drop them).
-        facts_with_targets: list[tuple[IsabelleFact, list[lambda_term] | None]] = []
-        for i, fact in enumerate(using):
-            targets = self.fact_targets[i] if self.fact_targets and i < len(self.fact_targets) else None
-            if targets is not None and len(targets) == 0:
-                continue  # user chose to drop this rule
-            facts_with_targets.append((fact, targets))
         return Minilang_Operation.SIMPLIFY(
-            facts_with_targets,
+            self._facts_with_targets(),
             self.use_system_simplifiers,
             self.rewrite_premises,
             self.rewrite_goal,
@@ -10284,14 +10283,14 @@ class Rewrite(Leaf):
             # Check for looping rules and fork interaction if needed
             # Send full fact references (including [xwhere ...] attributes) so
             # the ML side resolves the same instantiated theorems that SIMPLIFY uses.
-            presented = [f for f in self.using
-                         if isinstance(f, IsabelleFact_Presented)]
-            fact_names = [f.pack()[0] for f in presented]
-            # A second list for display only. `fact_idx` indexes the list SENT, so
-            # both must come from the same filtered sequence. pack()[0] is the
+            # `fact_idx` indexes the lists SENT; `presented` keeps each fact's
+            # position in `using`, which `fact_targets` follows. pack()[0] is the
             # qualified name plus internal `xwhere` spelling — right for Isabelle,
-            # wrong to show the model.
-            display_names = [f.name().unicode for f in presented]
+            # wrong to show the model, hence `display_names`.
+            presented = [(i, f) for i, f in enumerate(self.using)
+                         if isinstance(f, IsabelleFact_Presented)]
+            fact_names = [f.pack()[0] for _, f in presented]
+            display_names = [f.name().unicode for _, f in presented]
             if fact_names:
                 now = time()
                 try:
@@ -10311,8 +10310,7 @@ class Rewrite(Leaf):
                             Interaction_SelectRewriteTargets(looping_info, display_names))
                     fact_targets: list[list[lambda_term] | None] = [None] * len(self.using)
                     for fact_idx, selected_terms in selections:
-                        if fact_idx < len(fact_targets):
-                            fact_targets[fact_idx] = selected_terms
+                        fact_targets[presented[fact_idx][0]] = selected_terms
                     self.fact_targets = fact_targets
         elif self.ml_state.initialized():
             self.using = await self.ml_state.refresh_facts(self.using)
@@ -13113,6 +13111,7 @@ class Runtime:
         # Per-proof schema options shared by every worker and interaction fork.
         self.gen_thought = False
         self.gen_english = False
+        self.reduced_ops = False
         # Isabelle's AoA_enable_locale and AoA_auto_use_concept (the latter false
         # where the theory lacks the interface Concept.minilang), set once by the
         # RPC entry point (CONCEPT_A_MINILANG_PLAN 3.1).

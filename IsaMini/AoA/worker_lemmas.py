@@ -15,11 +15,7 @@ def _references(node: m.Node) -> Iterator[m.IsabelleFact | None]:
     elif isinstance(node, m.InferenceRule):
         yield node.rule_ref
     elif isinstance(node, m.Rewrite):
-        # Mirror SIMPLIFY: users may have dropped some looping rules.
-        for i, fact in enumerate(node.using or ()):
-            if node.fact_targets and i < len(node.fact_targets) and node.fact_targets[i] == []:
-                continue
-            yield fact
+        yield from (fact for fact, _ in node._facts_with_targets())
 
 
 def _discharges(fact: m.Fact) -> Iterator[str]:

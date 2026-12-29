@@ -1,24 +1,29 @@
-"""Rewrite preflight errors and retries, without an Isabelle process."""
+"""Rewrite preflight, without an Isabelle process: errors and retries, and where the
+targets chosen for a looping rule land."""
 import asyncio
+import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from IsaMini.AoA import model as m
+from IsaMini.AoA import worker_lemmas
 from IsaMini.AoA.test_user_operations import bare_session
 
+WRAP_RULE: m.FactByName = {"name": "wrap"}
+WRAP = m.IsabelleFact_Presented("Test.wrap", m.IsaTerm.from_agent("wrap"), WRAP_RULE, [])
 
-def rewrite(*replies):
+
+def rewrite(*replies, using: list[tuple[m.Fact, m.IsabelleFact]] = [(WRAP_RULE, WRAP)]):
     session = bare_session()
     session.launch_interaction = AsyncMock(side_effect=AssertionError("unexpected interaction"))
     callback = AsyncMock(side_effect=replies)
     state = m.Minilang_State(Mock(callback=callback), "$init")
-    rule: m.FactByName = {"name": "wrap"}
-    state.fetch_facts = AsyncMock(return_value=[
-        m.IsabelleFact_Presented("Test.wrap", m.IsaTerm.from_agent("wrap"), rule, [])])
+    state.fetch_facts = AsyncMock(return_value=[fact for _, fact in using])
+    state.validate_prove_in_time = AsyncMock(return_value=[None])
     op = m.Rewrite.gen_single({
-        "using": [rule], "use system simplifiers": False,
+        "using": [raw for raw, _ in using], "use system simplifiers": False,
         "rewrite goal": False, "rewrite premises": ["h(4)"]})
     node = op.factory(m.NodeConfig("1", state, None))
     node._execute_opr = AsyncMock()
@@ -65,3 +70,32 @@ def test_preflight_interrupt_propagates():
     with pytest.raises(m.IsabelleInterrupt):
         asyncio.run(node._refresh_me_alone(False))
     node._execute_opr.assert_not_awaited()
+
+
+@pytest.mark.parametrize("answer", [[0], []])
+def test_targets_land_on_the_looping_rule_after_a_proposition(answer):
+    """check_looping_rules sees only the named facts, so its indexes are not positions in
+    `using` once a proposition comes first."""
+    pit = m.IsabelleFact_ProveInTime(m.IsaTerm.from_agent("b + 0 = b"), "P__I__T__0")
+    raw = "raw subterm"
+    _, node, callback, session = rewrite(
+        [(0, "wrap", [("t", raw)])],
+        using=[({"proposition": "b + 0 = b"}, pit), (WRAP_RULE, WRAP)])
+
+    prompt = io.StringIO()
+
+    async def choose(interaction):
+        await interaction.prompt(0, m.MyIO(prompt))
+        return await interaction.answer(m.AnswerIndexes(indexes=answer))
+    session.launch_interaction = choose
+    asyncio.run(node._refresh_me_alone(False))
+    assert "b + 0 = b" not in prompt.getvalue()
+    assert callback.await_args_list == [
+        call("IsaMini.check_looping_rules", ("$init", ["Test.wrap"], False, ["h(4)"]))]
+    simplified = node._execute_opr.await_args.args[1].arg[0]
+    if answer:
+        assert simplified == [(pit.pack(), None), (WRAP.pack(), [raw])]
+        assert list(worker_lemmas._references(node)) == [pit, WRAP]
+    else:
+        assert simplified == [(pit.pack(), None)]
+        assert list(worker_lemmas._references(node)) == [pit]
