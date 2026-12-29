@@ -28,7 +28,7 @@ Unfinished Proof! Call command `edit` with action `fill` and target step `2` to 
 pending proof goal:
   (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
 --------------------------------------------------
-Obvious fills the stack: its goal stays open to another Obvious
+Obvious fills the stack in every search branch: the search fails, and Obvious is barred
 --------------------------------------------------
 variables:
   - y: int
@@ -44,7 +44,7 @@ proof:
     proof:
       - step id: 1.1
         operation: Obvious
-        Error: Isabelle stopped in the middle of this, without an error message. It probably ran out of stack space; a looping simp rule is a common cause.
+        Error: Automatic proof fails. Try Obvious once more with different facts or provide a step-by-step proof.
     Unfinished Proof! Call command `edit` with action `fill` and target step `1.1` to replace it with a proof.
     pending proof goal:
       trap False
@@ -53,7 +53,7 @@ pending proof goal:
   premises:
     - h: trap False
   goal: (0 :: int) ≤ x * x ∧ (0 :: int) ≤ y * y
-barred from Obvious: False
+barred from Obvious: True
 --------------------------------------------------
 Apply (rule conjI): two derived subgoals, the method text echoed by the plugin's own message
 --------------------------------------------------

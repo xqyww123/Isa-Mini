@@ -4394,7 +4394,7 @@ async def _test_UserOp_Apply(root: Root, file: MyIO):
     await root.fill("1", [HaveText.gen_single({
         "thought": "a claim that fills the stack", "name": "h", "statement": "trap False",
         "proof": [{"operation": "Obvious", "facts": []}]})])
-    print_header("Obvious fills the stack: its goal stays open to another Obvious", file)
+    print_header("Obvious fills the stack in every search branch: the search fails, and Obvious is barred", file)
     root.print(0, file)
     file.write(f"barred from Obvious: {bool(root.locate_node('1')._obvious_failures)}\n")
     await root.delete(["1"])
@@ -5682,7 +5682,7 @@ async def _test_query_null_fields(root: Root, file: MyIO):
     file.write(f"Result (is_error={is_error}):\n{result}\n")
     assert not is_error, f"query with null fields must not error: {result}"
 
-    # Also test: kinds=None should default to ["constant"]
+    # A null kinds field uses the same constant and theorem search as omission.
     args_null_kinds = {'queries': [
         {'kinds': None,
          'description': 'addition on natural numbers',
