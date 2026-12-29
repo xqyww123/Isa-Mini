@@ -14458,7 +14458,8 @@ class Session:
         tree-wide Task). Fail-fast: a failure inside the fork PROPAGATES. A bug in
         the memory subsystem (a bad write, an index error, a pattern-conversion
         throw, an embedding error other than the service failing after its
-        retries, which write_memory answers as a refusal) must surface loudly
+        retries, which write_memory answers as a refusal, or its not being
+        configured, with which the write is saved unchecked) must surface loudly
         rather than hide behind a warning
         while the proof still reports success — so a memorize failure CAN now abort
         the enclosing ``proof_done``/``worker_end`` path or the ``pre_compact`` hook

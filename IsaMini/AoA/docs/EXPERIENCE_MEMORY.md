@@ -360,7 +360,8 @@ other experiences shown it reads "- If one of the above that can be overwritten
 **is** the right memory but is not comprehensive enough, call `write_memory` again
 using **that memory's exact `name`** to overwrite and improve it."; with declared
 ones only it is left out. In the refusal, a text of more than one line is printed
-under its label, every line one level deeper.
+under its label, every line one level deeper, and a goal pattern written over
+several lines continues under its bullet.
 
 Storing clears the pending refusal. A name another run created, or one this run
 created that another run has replaced since, is checked, never silently replaced.
@@ -474,6 +475,9 @@ Safe: experience records always carry `theory_constituents` (no false
   the fixture declares a proof experience (§7.5); a `kinds=["experience"]` query
   finds it, a `write_memory` overlapping it is refused with the declared line and
   no overwriting line, and the write again under the refused name is saved.
+- **The refusal's text** — `test_dup_rejection.py` (pytest, no Isabelle): the
+  refusal as a whole text with no declared experience shown, with declared and
+  other ones, and with declared ones only, multi-line texts and patterns included.
 
 ---
 

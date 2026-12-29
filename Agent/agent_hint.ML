@@ -424,8 +424,9 @@ fun clauses declaration =
                 clause declaration Goal_Positions.Subterm)
 
 (* The one hint over its patterns as a declaration. The serial is allocated
-   here, once: a declaration is one hint however many patterns it carries and
-   however many facts the attribute is applied to. *)
+   here: one application of the attribute is one hint however many patterns it
+   carries. Isabelle runs the parser at every application (each theorem of a
+   fact, each interpretation, each included bundle), and each run is a new hint. *)
 fun goal_hint_declaration text patterns =
   let val hint = {serial = serial (), text = text}
   in fold (add_pattern hint) patterns end

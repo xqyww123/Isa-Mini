@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import socket
+from inspect import cleandoc
 from time import time
 from typing import Any
 
@@ -83,6 +84,7 @@ from .retrieval import (
     _cc_query_schema,
     _cc_query_schema_no_experience,
     _with_enum_value,
+    _indent_continuation,
     PROOF_TACTIC_LABEL,
 )
 from . import prompts as P
@@ -2387,9 +2389,11 @@ def _render_dup_rejection(session: Session, name: str,
         if rec.interpretation:
             lines += _refusal_field("When to use", rec.interpretation)
         if rec.goal_patterns:
-            # goal_patterns are stored in ASCII (\<notin> ...); render Unicode.
+            # stored in ASCII (\<notin> ...), rendered in Unicode; a pattern written
+            # over several lines continues under its bullet
             lines.append("    - Goal patterns:")
-            lines += [f"        - {pretty_unicode(p)}" for p in rec.goal_patterns]
+            lines += [f"        - {_indent_continuation(cleandoc(pretty_unicode(p)), ' ' * 10)}"
+                      for p in rec.goal_patterns]
         if rec.experience:
             lines += _refusal_field("Experience", rec.experience)
         lines.append("")

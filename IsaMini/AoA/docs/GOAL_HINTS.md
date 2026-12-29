@@ -77,16 +77,19 @@ Isabelle cuts a theory into command spans at every command word before any
 attribute reads its arguments, `[[ ]]` notwithstanding. Once a keyword has
 been read the parser is committed to that clause (a cut, `Parse.!!!!`), so
 a malformed clause reports a parse error. The hint's serial is allocated
-once, when the arguments are parsed, so one declaration is one hint
-however many patterns it carries.
-Each pattern is read as `Scan.lift (Scan.ahead Parse.embedded)
--- Args.term_pattern`, the idiom of Attrib's `Scan.ahead Args.alt_name --
-Args.named_fact`: the token keeps the text the author wrote for the error
+when the arguments are parsed, so one application of the attribute is one
+hint however many patterns it carries.
+Each pattern is read as `Scan.lift (Scan.ahead Parse.embedded) :|-- …
+Args.named_term (read_pattern …)`, the idiom of Isabelle_RPC's
+`Experience.pattern` (after Attrib's `Scan.ahead Args.alt_name --
+Args.named_fact`): the token keeps the text the author wrote for the error
 messages (a read term cannot be printed back faithfully, since pattern
-mode rewrites a `_` under a binder), and `Args.term_pattern` reads the
-term in pattern mode, in the declaring context, at declaration time — so
-constant names are resolved and fully qualified when the hint is declared,
-the same reason the constant attributes use `Args.const`. In pattern mode
+mode rewrites a `_` under a binder), and `read_pattern` reads the term in
+pattern mode (`Proof_Context.read_term_pattern`), in the declaring context,
+at declaration time, then contracts and checks it — so constant names are
+resolved and fully qualified when the hint is declared, the same reason the
+constant attributes use `Args.const`. The token stores the term it read.
+In pattern mode
 `_` is an anonymous schematic variable and `?x` a named one, and types may
 be left open; authors write `_` or `?x` for every position they mean to
 leave open, since a plain name that is neither a constant nor fixed in the
@@ -576,13 +579,17 @@ Documentation
 
 **Matching, in ML**: `theory_test("GoalHints_Minilang",
 "Goal_Hints_Test.thy")`, importing `User_Operation_Test_Base` for `assert`
-and `fails_with`. No goal hint is declared at top level: each case builds
-exactly the context it names by applying the attribute from source text
-with `declared`, and calls `goal_hints` on a term read in that context.
-Its last case (2026-10-14) builds the contexts through the ML entry
+and `fails_with`. Cases 1 to 12 declare no goal hint at top level: each
+builds exactly the context it names by applying the attribute from source
+text with `declared`, and calls `goal_hints` on a term read in that context.
+Case 12 (2026-10-14) builds the contexts through the ML entry
 `add_goal_hint` instead: the running example and the one-hint cases give
 the same texts, an abbreviation is expanded as the pattern is read, and
-three of the refusals above come back with the same messages.
+three of the refusals above come back with the same messages. Case 13
+declares hints in two locales and interprets them at theory level, so the
+hints are in the theory context after it: an instance whose head becomes a
+connective, or whose parameter becomes a variable not fixed in the theory,
+is stored, not refused.
 With the running example's two hints:
 - `gcd a b dvd a ∧ 0 < a` yields both, in declaration order; `gcd a b ≡
   1`, a conclusion that is not a `Trueprop`, yields the subterm hint;
