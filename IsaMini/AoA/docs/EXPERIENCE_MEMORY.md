@@ -368,7 +368,9 @@ A pattern the callback cannot read refuses the write with Isabelle's message; th
 embedding service failing after its retries in the duplicate check refuses it
 with "**The memory was NOT written.** The embedding service failed; try again
 later."; failing in the store's own embed is absorbed (the record and the index
-are written; the next search embeds it).
+are written; the next search embeds it). With no embedding service configured, the
+write is stored without the duplicate check of rule 3, which needs the embedding,
+and without its embedding; a later search with a configured service embeds it.
 
 ### 9.4 Access (Q3)
 Planner + workers (like other mutation tools); not interaction forks.
