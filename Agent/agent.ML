@@ -962,16 +962,15 @@ fun check_need_intro (s:Minilang.state) : bool =
   (generic_mksimps); NONE elsewhere.  Looked up in the theory where they are used, since a
   provider may come later than this file.*)
 val get_loop_detection =
-  @{optional_feature Raw_Simplifier.simp_loop_detection :: \<open>bool Config.T\<close>}
+  @{optional_feature Raw_Simplifier.loop_detection :: \<open>string Config.T\<close>}
 val get_limited_steps =
   @{optional_feature Simp_Steps.limited ::
     \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>}
 
-(*The detection would cut a cycle, or raise an error at a recurring term, where the chain must
-  see an attempt that does not finish*)
+(*"none", whatever the context sets: the chains need a loop to run into their bounds*)
 fun without_loop_detection ctxt =
   (case get_loop_detection (Proof_Context.theory_of ctxt) of
-    SOME detection => Config.put detection false ctxt
+    SOME detection => Config.put detection "none" ctxt
   | NONE => ctxt)
 
 (*The simplifier steps an attempt of AUTO_SIMPLIFY may take, where the tree provides

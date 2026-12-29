@@ -6,7 +6,10 @@ approved and in place; committed (Isa-Mini ebc5e2c). Steps 4 and 5 of section 7 
 exports.
 Stage II re-derived 2026-12-29 under the detection the owner decided (generic_mksimps 170252d): section 8, accepted by
 review (`aoa_simp_loop_review/stage2/review_stage2_judge.md`, no re-review); its open points decided (O1, O2, E7).
-Not implemented: it waits for daily to get 170252d.
+Daily moved to 80513d3, which has 170252d. S1 (section 8.2) checked there by the whole suite: 412/418, the 6 failures
+those of the f4e21f3 baseline (`aoa_simp_loop_review/full_daily_80513d3_s1.txt`); code review passed
+(`aoa_simp_loop_review/s1/review_s1_judge.md`, its one comment fix applied, no re-review). E4 and stage II not yet
+implemented.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
