@@ -2,7 +2,11 @@
 
 Status: 2026-12-28, two stages; stage I accepted by review round 3, stage II (D8) by round 4 as conditional.
 Stage I and section 5's new cases implemented and passed code review (round 1, no re-review); the texts of section 6
-approved and in place; uncommitted.
+approved and in place; committed (Isa-Mini ebc5e2c). Steps 4 and 5 of section 7 checked on daily f4e21f3, which has both
+exports.
+Stage II re-derived 2026-12-29 under the detection the owner decided (generic_mksimps 170252d): section 8, accepted by
+review (`aoa_simp_loop_review/stage2/review_stage2_judge.md`, no re-review); its open points decided (O1, O2, E7).
+Not implemented: it waits for daily to get 170252d.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
@@ -77,36 +81,20 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
   - The keys are these names and types (mksimps, 2026-12-28); committed in generic_mksimps (`eed0cae`), merged upwards
     layer by layer on the owner's approval; the shared tree has them only after daily moves.
   - `limited` is used only together with the config.
-  - Stages: neither — today's behaviour; the config only — the detection off, the chains at 1 × (stock's behaviour); both —
-    D1 in full; with the mode's export as well — stage II (D8); stock Isabelle — the stock chains.
+  - From generic_mksimps 170252d the option is a `string Config.T` under the key `Raw_Simplifier.loop_detection`, and
+    the key above is no longer provided; S1 (section 8) moves the request to it, putting `"none"`.
+  - Stages: neither — the shared tree's old behaviour; the config only — the detection off, the chains at 1 × (stock's
+    behaviour; also the window after daily gets 170252d and before S1); both — D1 in full; with `catch_loop` as well —
+    stage II (section 8); stock Isabelle — the stock chains.
 - D5. The misfire on stateful simprocs is reported to generic_mksimps as a defect of the detection in its own right, with
   its probe cases as tests. mksimps takes it up under the owner's requirement: the detection must never act in a run that
   ends without it; it may miss loops instead. Stage I does not depend on the fix; stage II does.
 - D6. Tests: the two failing tests keep their fixtures and goldens; new cases in section 5.
 - D7. Both agent-facing texts that name a timeout get cause-neutral wordings (section 6).
-- D8. Stage II, conditional on a mode that generic_mksimps may provide (requested 2026-12-28; whether and in what form is
-  decided by the owner in that zone, together with the misfire fix).
-  - Under the mode, in the two chains, a loop the detection finds acts on the open `Simp_Steps` counters as the endless
-    run would, only at once: the attempt (stage) gives `NONE` and the chain moves on as on a timeout, unless the loop lies
-    inside a nested bounded run with less room, which then alone gives `NONE` (section 3.1).
-  - The detection is on in the chains again, with the mode set; the step bound and the backstop stay, for the loops the
-    detection does not catch (growing terms, recursion through conditions, nested calls).
-  - Requirements sent: the mode acts in both the cycle and the recurring-term case; no warning; the verdict is held by
-    the counters, so `try` or `can` inside cannot lose it; it reaches Isa-Mini through the dispatcher as a value, not an
-    exception (`capture` refuses exceptions); it comes with or after the misfire fix.
-  - Its gain depends on that zone's decisions (`ai-artifacts/mksimps_2026-12-24/loop_misfire/PLAN.md`, sections 2 and 5;
-    reviewed, not implemented, 2026-12-28):
-    - the misfire fix: a loop is not reported if a simproc or congruence procedure gave a rule since the simplifier began
-      to look for the rule of the earlier step; procedures only tried do not count. So the once and targeted simprocs are
-      no longer misjudged, and of 24 sample cycles under the simpset of `Main` the 23 detected today stay detected;
-    - the mode: in that plan as one `bool Config.T`, default false, exported the same way; whether it comes, its name and
-      what it does without an open step bound are the owner's, undecided.
-    Stage II is re-derived and re-probed once those decisions are made, with a short focused review before step 6.
-  - Trade-off at the entry: in `split_race` the counter only carries the mode's verdict; its price is concept's held path
-    on large-goal entries with premised concept facts (section 3); its gain is up to 16 s on a looping entry.
-  - D8 changes the two chains only; whether other simplifier calls that AoA reaches take the mode is open (section 4) and
-    not covered by the approval quoted.
-  - Until the mode exists, stage I stays. If it is declined, stage I is final.
+- D8. Stage II, the owner's direction, re-derived 2026-12-29 under the detection the owner decided (section 8): where
+  the tree provides the option and `catch_loop` and Concept is not loaded, the two chains run under `"error"` and take
+  `LOOP` as an unfinished attempt or stage; `COMPUTE` and `Obvious` run under `"skip"`. The owner left the shapes to the
+  review: 「这些似乎都是实现相关的事项，需要我来决策吗？」.
 
 ## 3. What AoA relies on in `Simp_Steps.limited` (as its README documents it)
 
@@ -117,8 +105,8 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 - A nested `limited` with less room ends only its own run, and its caller goes on.
 - Concept inside an attempt (concept B2, owner of the reasoner's work, 2026-12-28; read from the code, not measured): an
   open `Simp_Steps` counter makes `Concept_Type.outside_work` false throughout every `AUTO_SIMPLIFY` attempt on a tree
-  with `limited`, and in stage II also in `split_race`'s two stages and their replays. It acts only on concept facts, in
-  theories that load Concept.
+  with `limited` (stage II opens no counter in `split_race`). It acts only on concept facts, in theories that load
+  Concept.
   - What concept proves does not change: under a counter it takes the run the counter must see.
   - Lost reuse: every simp call in the attempt takes its premises apart again instead of merging the work registered when
     the facts entered (`registered_work` gives `NONE`); a premised fact is brought into form with its premises held. The
@@ -127,31 +115,12 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
     of its `limited_alone` runs (the condition solver), so an attempt close to N stops somewhat earlier.
   - Concept asks AoA for nothing else.
 
-### 3.1 Stage II: what AoA would rely on in the mode (requested; not decided)
-
-- The shape suggested to that zone, its choice: one switch exported at `bool Config.T`. Under it a cycle takes the path
-  that the recurring term already takes inside a bounded run: the open `Simp_Steps` counters are filled as an endless run
-  fills them (`charge (room + 1)`), nothing is cut, no warning is given. That zone's draft (§9) takes this form.
-- Consequences, if that shape is taken:
-  - the verdict is held by the counters, so `try` or `can` inside cannot lose it;
-  - a loop inside a nested bounded run with less room ends only that run, and its caller goes on, as without the
-    detection;
-  - a loop inside nested work bounded only by time (a `Timeout` inside `try`) ends the attempt, where stock ends only that
-    work: a `Timeout` scope is no `Simp_Steps` counter. No environment that runs AoA today has such work;
-  - Isa-Mini needs no new kind of value: the switch, the config and `limited` are all it reads.
-- Whatever shape that zone takes, AoA relies only on this:
-  - D5's requirement holds;
-  - under the mode, a loop the detection finds acts on the open counters as the endless run would, only at once: the open
-    counter with the least room reaches its bound. So every run of `Simp_Steps.limited` gives what it gives without the
-    detection, only sooner, unless a bound of another kind inside it (`Simp_Calls`, `Goal_Count`, a timeout) would have
-    ended the loop first: then the whole run gives `NONE` (the `Timeout` case above is one of these).
-
 ## 4. Isa-Mini changes (this zone)
 
 - `library/proof.ML`, `SIMPLIFY_GOAL_AND_PREMISES(')` and the signature:
   - the parameter `timeout: Time.time option` becomes `attempt: (Proof.context -> thm) -> Proof.context -> thm`;
   - step 5 becomes `attempt do_clarsimp simp_ctxt`, with `do_clarsimp` simplifying on the context it is handed;
-  - the plain Minilang `SIMPLIFY` command passes `I` and keeps Isabelle's default behaviour (cut and warning);
+  - the plain Minilang `SIMPLIFY` command passes `I` and keeps the context's setting (`"none"` by default from 170252d);
   - the library gets no feature request, no new exception and no `Timeout`.
 - `Agent/agent.ML`:
   - the two `@{optional_feature}` requests, looked up where used, in the theory of the context, as `get_package` in
@@ -178,41 +147,16 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
   `aoa_split_custom`, `try_tac_timeout` and the 8 s stages are unchanged.
   - A record made before the change whose split stage ended only because a cycle was cut now fails its replay within the
     store's replay limits and costs one re-search; no migration.
-- Stage II, once the mode exists (D8), a small change to the same places:
-  - the helper that gives the chains' context sets the detection on with the mode where the mode's export exists, and is
-    stage I's otherwise: the mode is set in one place;
-  - `AUTO_SIMPLIFY`'s attempts stay inside `limited N` as in stage I;
-  - `split_race` takes part only if the fixed detection acts in its stages (under the full simpset); otherwise it stays at
-    stage I. If it takes part: each simplifying split stage stays one definition, shared by `split_race` and its
-    `Method.setup` body, and becomes a function giving the stage's first result or `NONE`. It runs `limited` at the
-    `thm option` instance around `fn ctxt' => SINGLE (stage ctxt') st` with the constant bound 10^9 (no counter is open at
-    the entry or in a replay, so only a detected loop uses it up) and takes `Option.join`. `split_race` calls it inside
-    `try_tac_timeout`'s 8 s; each method body gives the result as its only state, or no state; so a replay runs what the
-    race ran. At the entry the mode matters only for cycles: a recurring term already uses up a bounded stage's counters.
-    The concept zone is told, for information.
-  - The requests stage II adds: the mode, in the form that zone decides; `Simp_Steps.limited` again, at
-    `int -> (Proof.context -> thm option) -> Proof.context -> thm option option`, if `split_race` takes part.
-  - Without the mode export, or on stock, stage I runs.
-  - To weigh when re-deriving: concept B1 proposes that no task be forked while a `Simp_Steps` counter is open (not
-    approved; its `parallel_inside_decision/DECISION.md`). Then `auto` in a split stage wrapped in `limited` runs its
-    subgoals one after the other, which may take it past its 8 s on large goals.
+- S1 and stage II: section 8.
 - `IsaMini/AoA/model.py`: text 1 of section 6 once approved; the docstring of `Simplify_Fallback_Nosys_Msg` and the comment
   "system simplifiers disabled due to timeout" follow.
 - `IsaMini/AoA/test.py`: the comment "(triggers timeout fallback)" follows.
 - `IsaMini/AoA/docs/`: any description of the chains follows.
 - Out of scope:
-  - `COMPUTE`: `simp_conv` runs 10 s and maps `TIMEOUT` and `ERROR` to the identity, then `eval_conv` runs; a reflexive
-    result gives "Computation failed", any other is noted as a fact. Whether it should end at a loop instead of the cut
-    (the owner's question) depends on the mode and on what it does without an open step bound (both undecided, D8):
-    under the planned misfire criterion loops under its full simpset stay detected; once the mode is decided, it is a
-    small change here, for a Fable agent with a neutral brief then.
-  - Minilang's `SIMP'`/`CRUSH`: plain Minilang commands that AoA does not reach (`CRUSH` is disabled); they keep Isabelle's
-    behaviour, as the plain `SIMPLIFY` command does.
-  - `Looping_Simp.add_once_simprocs` in auto_sledgehammer, which has the same exposure to the misfire: another zone; for the
-    owner to place.
-  - `Obvious`'s `auto`: in auto_sledgehammer (`hammer'`, a forked race in which errors already become a failure of that
-    branch); whether it should end at a loop is for the owner to place, as above. Under the planned misfire criterion
-    loops under its full simpset stay detected.
+  - Minilang's `SIMP'`/`CRUSH`: plain Minilang commands that AoA does not reach (`CRUSH` is disabled); they keep the
+    context's setting, as the plain `SIMPLIFY` command does.
+  - `Looping_Simp.add_once_simprocs` in auto_sledgehammer: another zone.
+  - `COMPUTE` and `Obvious` are taken into stage II (section 8, E4 and E7).
 
 ## 5. Tests
 
@@ -257,16 +201,7 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
   - `Simplify_stuck`'s step 1.2 ends before its 30 s backstop (about 5 s expected): the step bound ended attempt 1.
   - Each alternative has a timer as its lower bound, so load cannot fake either reading. The measured time is reported as
     a check on D1's estimate only; nothing about timing goes into goldens.
-- Stage II, once the mode reaches daily: goldens and expectations unchanged. The readings below are predictions, to be
-  re-probed once the misfire fix's criterion and the mode are decided: where the fixed detection acts may exclude the
-  full simpset.
-  - `Simplify_stuck`'s step 1.2 ends by the detection, well under a second: shows the mode acts in attempt 1 (only if the
-    detection acts under the full simpset).
-  - T2's attempts without system simplifiers end by the detection: shows the mode under a cleared simpset.
-  - T1 still ends by the backstop (a growing term is not detected); T3 and T3b give stock's result (the misfire fix: the
-    detection does not act where a stateful simproc is tried).
-  - T4: one timed evaluation of its theory, read once; it shows only that the entry still ends (the mode matters there
-    only for cycles).
+- Stage II: section 8, "Tests and probes".
 
 ## 6. Agent-facing texts (the owner words them)
 
@@ -287,10 +222,10 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
 ## 7. Order
 
-1. Owner: approved D1–D5 (see section 2); D8's direction is the owner's proposal, its details reviewed in round 4; still
-   to approve: the texts of section 6, the new test files.
-2. generic_mksimps zone: the two exports (committed), the merges upwards, daily; later, if decided, the misfire fix and the
-   mode of D8.
+1. Owner: approved D1–D5 (see section 2), the texts of section 6 and the new test files; D8 is the owner's direction,
+   re-derived in section 8.
+2. generic_mksimps zone: the two exports (committed, on daily since f4e21f3); the misfire fix and the decided detection
+   (170252d), merged upwards, then daily (mksimps announces the move).
 3. This zone: stage I (section 4) and section 5's new cases, then code review. It can land before 2: on a tree without the
    exports it is today's path. Checked by the whole `test_AoA.py` suite on today's shared tree against a baseline run on the
    same REPL just before the change: no failure beyond the baseline, and the two known red tests' output unchanged.
@@ -298,7 +233,138 @@ Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
    any other difference is a defect of section 4.
 5. After `limited` reaches daily: the whole suite again, and the timing reading. A difference in a `Rewrite` that touches
    concept goes to the concept zone under section 3's caveat; any other difference is a defect of section 4.
-6. Stage II, once the mode reaches daily and has been re-derived (D8): the change of section 4, code review, the whole
-   suite on the new daily against a baseline on the same daily just before the change (which asks for no mode, so runs
-   stage I): no difference; any difference is a defect of section 4's stage II change, or of the mode or the fix, which
-   goes to generic_mksimps. Then the stage II readings of section 5.
+6. After daily gets 170252d: S1 alone, checked by the whole suite on that daily (section 8, S2); then E4 (`COMPUTE`), which
+   needs neither `W` nor `catch_loop`, may land as its own commit.
+7. Stage II (section 8), never in S1's commit: code review, then the whole suite on the same daily against a baseline of
+   stage I with S1 just before the change: no failure beyond it; any difference is a defect of the stage II change, or of
+   the detection, which goes to generic_mksimps. Then section 8's probes.
+
+## 8. S1 and stage II under the decided detection (re-derived 2026-12-29)
+
+Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_judge.md`, `SURVEY_loop_exposure.md`,
+`O2_DECISION_fable.md`, `probes/Stage2_Criterion_Probe.thy`).
+
+### 8.1 The detection the owner decided (generic_mksimps 170252d; README 1e4ed80, "Loop detection")
+
+- The option `simp_loop_detection` is a `string Config.T`: `"none"` (the default, also `""`), `"skip"` (cut a cycle, error
+  at a recurring term: what stage I was written against), `"error"`.
+- `"error"`: both kinds of loop raise `Raw_Simplifier.LOOP` at once, also in calls started inside; no warning.
+- `LOOP` is not a bound: `Simp_Steps.limited` passes it on and counts only the steps made. Code between the loop and the
+  caller that catches every exception treats it as a failure of its own work and goes on.
+- `Raw_Simplifier.catch_loop f g ()`: `f ()`, or `g ()` if `f ()` raises `LOOP`.
+- A loop is reported only if no simproc or congruence procedure has given a rule since the search for the rule of the
+  earlier step, no variable fixed since is in scope, and the terms agree in bound names; the once and targeted simprocs
+  are not misjudged.
+- The README's guarantee: a simplification that ends with `"none"` gives the same result with the other values, provided
+  that within one call a procedure asked twice on the same arguments, with no rule given by a procedure in between,
+  answers the same; except a caller that cuts a nested call off by a bound or a timeout and goes on.
+- Exports: the option under the key `Raw_Simplifier.loop_detection` at `string Config.T` (the old key is no longer
+  provided); `Raw_Simplifier.catch_loop`; `Simp_Steps.limited`.
+- The daily move that brings 170252d turns the detection off for every simplifier call outside the chains (the old bool
+  default is `true`, the new one `"none"`): on loops, `COMPUTE`, the plain Minilang commands and `Obvious` go from the cut
+  to stock's behaviour, unless set.
+- The owner's assumption (2026-12-29), a general one: more quota never makes a system worse; a smaller quota never makes
+  it suddenly better, and designs never count on that (「quota 越多一个系统的表现效果越好，quota 越小，系统的表现不会突然变好。
+  即便实际上是可能的，在设计时我们也始终不考虑突然变好的情况，始终假设这条单调性质」).
+
+### 8.2 S1: stage I on the new key
+
+- S1. Request `Raw_Simplifier.loop_detection` at `string Config.T` in place of the bool key; `without_loop_detection` puts
+  `"none"` (a theory or caller may set another value; the chains need the loop to run into their bounds);
+  `bounded_attempt`'s condition stays (the option and `limited` both provided).
+- S2. Landing: one commit, after daily has 170252d and before stage II, never in stage II's commit. Before it is pushed,
+  the whole suite with S1 on a REPL on that daily, against `full_daily_f4e21f3.txt` (411/418): no failure beyond it.
+  - A difference in a `Rewrite` step or in the entry's split points to S1 or the move; elsewhere to the default becoming
+    `"none"` (`COMPUTE` and the plain commands are this zone's; `Obvious` is E7).
+  - The window between the move and S1 is D4's "config only" stage (1 ×, stock's behaviour); no transition code. Landing
+    before the move would bring the cut and the error back on f4e21f3.
+- S3. Stage I's tests and goldens stay.
+
+### 8.3 Stage II
+
+- E1. One function in agent.ML, `W : (Proof.context -> thm option) -> Proof.context -> thm option`, replaces
+  `without_loop_detection` in the signature and in preprocess.ML (its name is settled in code review). It sets the
+  detection and catches `LOOP` in one place (the README's idiom):
+  - the option and `catch_loop` both provided, and Concept not loaded (`Minilang_Concept_Hooks.package ctxt` is `NONE`,
+    O1): `catch_loop (fn () => f (Config.put option "error" ctxt)) (K NONE) ()`;
+  - the option provided otherwise: `f (Config.put option "none" ctxt)`;
+  - the option absent: `f ctxt`.
+  - The function given to `W` forces its result inside (`SINGLE`, `Seq.hd`): a lazy sequence returned out of `W` would
+    let `LOOP` escape later.
+  - One place decides the value from the option, Concept and the wanted value: `"error"` with the catch for the chains,
+    `"skip"` without it for E4 and E7.
+- E2. `AUTO_SIMPLIFY`'s attempt: `Timeout.apply backstop (W (limited N f)) ctxt`; `NONE` gives `ATTEMPT_UNFINISHED`; the
+  stock branch stays. The step bound and the backstop stay for the loops the detection does not report (growing terms,
+  recursion through conditions, recurrence only in a nested call, loops through a procedure that gives a rule every
+  round). Gain: a cycle or a recurring term ends the attempt at once instead of at N steps (about 4.5 s for `h8`) or at
+  the backstop.
+- E3. `split_race`: each simplifying stage is defined once as `fn ctxt => fn st => W (fn c => SINGLE (stage c) st) ctxt`,
+  `stage c` being `auto_tac`, or `ALLGOALS clarsimp_tac`, on `Smart_Split.add_smart_split c`; the race calls it inside
+  `try_tac_timeout`'s 8 s; `LOOP` makes the stage give `NONE`, so the race goes on as on a timeout. `aoa_split_auto` and
+  `aoa_split_clarsimp` give the result as their only state, or no state, so a replay runs what the race ran (D41). No
+  `Simp_Steps` counter is opened. Gain: up to 8 s per stage.
+- E4. `COMPUTE` runs its simplification under `"skip"` (O2), put explicitly by agent.ML through one parameter, as
+  `SIMPLIFY_GOAL_AND_PREMISES` takes `attempt`; the library gets no feature request; `simp_conv`'s handlers stay. It needs
+  neither `catch_loop` nor `W`, so it may land as its own commit right after S1.
+- E5. The one request stage II adds: `Raw_Simplifier.catch_loop` at `(unit -> thm option) -> (unit -> thm option) -> unit
+  -> thm option` (the README's instance), used only in `W`.
+- E6. Out of scope: `Looping_Simp.add_once_simprocs`; the plain Minilang commands keep the context's setting.
+- E7. `Obvious` (the owner, 2026-12-29: 「保持 skip」; the place: 「赞同在 Isa-Mini 里设」): the context that AoA's `HAMMER`
+  hands to the prover (`Phi_Sledgehammer_Solver.auto`) runs under `"skip"` where the option is provided and Concept is
+  not loaded, `"none"` where Concept is loaded, and as it is where the option is absent. Every simplifier call inside
+  `Obvious` then cuts a cycle instead of running into its timeout; a run that ends under `"none"` gives the same result;
+  replays of recorded proofs run in the same context. auto_sledgehammer is not changed.
+- Cost: with the detection on, each rewrite step walks and hashes its redex once more and updates a table, the order of
+  the eta conversion stock does at each term. Measured (checked): 170252d's code review (`loop_misfire/code_review/
+  builds.txt`): 1,023-node traversal under Main's simpset, `"none"` 4.760 ms, `"error"` 4.788 ms, `"skip"` 4.775 ms; a
+  7-step call 0.020 against 0.025 ms; its `result.json`: 1,000 steps on a 1,000-node term, 10.5 ms in place of 4.3 ms.
+  The 7 heaviest corpus runs of section 5, step rate with the old detection on against off: 0.73-1.13, median 0.92.
+  Step counts, so E2's verdict, do not change.
+
+### 8.4 Risks (read from the code; scope: Pure and HOL as loaded by Main/Complex_Main, auto_sledgehammer, Isa-Mini,
+concept, Performant_Isabelle_ML, Isabelle_RPC, Semantic_Embedding; the AFP entries of AoA's deployment are not surveyed,
+and step 7's whole-suite run is the run check)
+
+- R1. A nested call that loops and is cut off by its own bound or timeout while the outer work goes on: under `"error"`
+  `LOOP` escapes it and the attempt fails (falls back); under `"skip"` the loop is cut there instead.
+  - Without Concept: none found (every bound inside the chains is checked before its work starts, or is AoA's own).
+  - With Concept: its closings and searches (`closing_rewrite`, `within_bounds`, `counting_alone`, concept B1's) take the
+    caller's option; its selector runs will put `"skip"` themselves (concept A, agreed with concept E, after mksimps'
+    merge); `concept_match.ML` is no simplifier run.
+- R2. A procedure whose answer changes within one call (`concept_fact`'s answers depend on the room left in the counters
+  and on earlier searches): ruled out by the owner's assumption (8.1); a run that ends under `"none"` only because a
+  procedure answers no once the room has shrunk need not be kept. Left: concept B1's known gap (a question asked while a
+  premise is being taken into its tables), which its counting change addresses. Without Concept: none found; the once
+  and targeted simprocs keep the README's assumption.
+- R3. Code that catches every exception swallows `LOOP` and goes on; found only around work that cannot loop or calls no
+  simplifier, and in Concept. Not a regression.
+- R4. `auto`'s `PARALLEL_ALLGOALS` (entry stage): `LOOP` from one subgoal is re-raised, the others are cancelled.
+
+### 8.5 Decisions
+
+- O1. The Concept gate in E1's one place, for `"error"` and `"skip"` alike; its only reason is R1 (the owner,
+  2026-12-29: 「按这三点做，可以」). It goes when concept's bounded units put a value of their own on their contexts (the
+  selector runs: concept A; the closings and searches: concept B1, later). Concept has been told; under the owner's
+  assumption P2 is not needed.
+- O2. `COMPUTE` under `"skip"`: the owner's suggestion, confirmed by a Fable agent with a neutral brief. On a cycle it
+  gives the cut value at once, with the rest simplified, for `eval_conv` to work on; a recurring term gives a plain
+  `ERROR`, which the existing handler maps to the identity; it keeps what `COMPUTE` gets on the shared tree today, minus
+  the old misfires.
+
+### 8.6 Tests and probes
+
+- Stage II is checked by section 7, step 7 (the whole suite against stage I with S1 on the same daily); stage I's goldens
+  stay.
+- Done (shared tree f4e21f3, isabelle-mcp, `trace_case` of mksimps' Probe7): between the first step and the point where
+  today's detection acts, no simproc gives a rule in the `h8` cycle under Complex_Main's simpset (64 simproc calls, 0
+  rules) nor at T2's recurring term under Main's (10 calls, 0 rules) or a cleared simpset; so 170252d reports both.
+- Once a tree has 170252d:
+  - T1 and T4 have a timer floor (the 6 s backstop; two 8 s stages): T1 still ends by the backstop; T4 well under 16 s.
+  - `Simplify_stuck` and T2 have the step bound as the alternative (about 4-5 s, about 1.3 s per T2 attempt): a reading
+    of seconds means `LOOP` did not act; a `simp_trace` run then shows whether the detection fired.
+  - Cost probe: on an idle machine, under nice and systemd-run, the Steps_Probe corpus (the runs that end) under `"none"`
+    and `"error"`, interleaved and repeated, and 2-3 goals above `preprocess_size_threshold` through the split stages:
+    identical results and step counts and no `LOOP` on a run that ends; the time ratio reported. Within the noise, E3
+    stands; clearly larger, the numbers go to mksimps and the owner decides E3.
+  - `COMPUTE`: a term under a theory-level `[simp]` cycle (the cut value with the rest simplified, well under 10 s) and a
+    recurring term (the identity at once, then the value or "Computation failed").
