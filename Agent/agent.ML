@@ -956,7 +956,7 @@ fun check_need_intro (s:Minilang.state) : bool =
   end
 
 
-(** Simplifier attempts of the fallback chains (ai-artifacts/AOA_SIMP_LOOP_PLAN.md) **)
+(** Simplifier loops (ai-artifacts/AOA_SIMP_LOOP_PLAN.md) **)
 
 (*The loop detection's option and the step bound, where the Isabelle tree provides them
   (generic_mksimps); NONE elsewhere.  Looked up in the theory where they are used, since a
@@ -967,11 +967,14 @@ val get_limited_steps =
   @{optional_feature Simp_Steps.limited ::
     \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>}
 
-(*"none", whatever the context sets: the chains need a loop to run into their bounds*)
-fun without_loop_detection ctxt =
+(*ctxt with the loop detection at value, where the tree provides its option*)
+fun put_loop_detection value ctxt =
   (case get_loop_detection (Proof_Context.theory_of ctxt) of
-    SOME detection => Config.put detection "none" ctxt
+    SOME detection => Config.put detection value ctxt
   | NONE => ctxt)
+
+(*"none", whatever the context sets: the chains need a loop to run into their bounds*)
+val without_loop_detection = put_loop_detection "none"
 
 (*The simplifier steps an attempt of AUTO_SIMPLIFY may take, where the tree provides
   Simp_Steps.limited together with the detection's option*)
@@ -2164,7 +2167,8 @@ fun interpret_recorded recorded (config as (_, _, counters, exec_mode)) cmd s =
         in s' end
     | COMPUTE (name, term) =>
         let val facts_before = Minilang.get_local_facts s
-            val s' = Minilang.COMPUTE name term s
+            (*a cycle of the simplifier is cut, the rest simplified for the evaluation*)
+            val s' = Minilang.COMPUTE (put_loop_detection "skip") name term s
             val ctxt' = Minilang.context_of s'
             val facts_after = Minilang.get_local_facts s'
             val new_facts = filter (fn (n, _) =>

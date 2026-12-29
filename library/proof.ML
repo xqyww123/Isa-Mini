@@ -405,7 +405,9 @@ val STEP_CMD : command
 val CHAINING : string option -> thm list -> operation
 val CHAINING_CMD : command
 
-val COMPUTE : string -> term -> operation
+(*COMPUTE simp_context name t: t simplified on simp_context of the operation's context, then
+  evaluated*)
+val COMPUTE : (Proof.context -> Proof.context) -> string -> term -> operation
 
 (* Toplevel *)
 
@@ -4530,10 +4532,10 @@ fun eval_conv ctxt ct =
     SOME thm => thm
   | NONE => Conv.all_conv ct
 
-fun COMPUTE' name term (ctxt, HHF (st, items) :: SK) =
+fun COMPUTE' simp_context name term (ctxt, HHF (st, items) :: SK) =
   let
     val ct = Thm.cterm_of ctxt term
-    val meta_eq = (simp_conv ctxt then_conv eval_conv ctxt) ct
+    val meta_eq = (simp_conv (simp_context ctxt) then_conv eval_conv ctxt) ct
     val _ = if Thm.is_reflexive meta_eq
             then raise OPR_FAIL (PROOF_FAIL,
               "Computation failed: the term may not be executable or timed out.")
@@ -4546,9 +4548,9 @@ fun COMPUTE' name term (ctxt, HHF (st, items) :: SK) =
     val flattened = flatten_facts [(noted_name, map Thm.prop_of noted_lems)]
   in (ctxt', HHF (st, cat_items ([], flattened) items) :: SK)
   end
-  | COMPUTE' _ _ _ = raise BROKEN_INVARIANT
+  | COMPUTE' _ _ _ _ = raise BROKEN_INVARIANT
 
-val COMPUTE = fn name => fn term => timed_OPR 95 (COMPUTE' name term)
+val COMPUTE = timed_OPR 95 ooo COMPUTE'
 
 
 (** HAMMER **)
