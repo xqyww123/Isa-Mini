@@ -13,7 +13,9 @@ and passed code review (`aoa_simp_loop_review/stage2_impl/review_code_judge.md`,
 section 7 step 7 checked: 413/418, the 5 failures those of the S1 baseline with the same diffs
 (`aoa_simp_loop_review/stage2_impl/full_daily_80513d3_stage2.txt`); committed (Isa-Mini d344e33 E4, 474a6cc stage II).
 E8 (section 8.3) implemented and passed code review (`stage2_impl/review_e8_judge.md`, its nits applied, no re-review;
-no whole-suite rerun needed): the 24 prove-in-time tests pass; probe `stage2_impl/pit_probe/`.
+no whole-suite rerun needed): the 24 prove-in-time tests pass; probe `stage2_impl/pit_probe/`; committed (e53b86f).
+All pushed. Left: section 8.6's cost probe, on an idle machine. Daily moved on to 4f13b78 afterwards; the suite has not
+been run there.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
