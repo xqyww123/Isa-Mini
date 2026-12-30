@@ -14,8 +14,8 @@ section 7 step 7 checked: 413/418, the 5 failures those of the S1 baseline with 
 (`aoa_simp_loop_review/stage2_impl/full_daily_80513d3_stage2.txt`); committed (Isa-Mini d344e33 E4, 474a6cc stage II).
 E8 (section 8.3) implemented and passed code review (`stage2_impl/review_e8_judge.md`, its nits applied, no re-review;
 no whole-suite rerun needed): the 24 prove-in-time tests pass; probe `stage2_impl/pit_probe/`; committed (e53b86f).
-All pushed. Left: section 8.6's cost probe, on an idle machine. Daily moved on to 4f13b78 afterwards; the suite has not
-been run there.
+All pushed. Section 8.6's cost probe done (2026-12-30, `aoa_simp_loop_review/probes/cost/SUMMARY.md`); E3 stands.
+Daily moved on to 4f13b78 afterwards; the suite has not been run there.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
@@ -312,6 +312,7 @@ Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_ju
   `try_tac_timeout`'s 8 s; `LOOP` makes the stage give `NONE`, so the race goes on as on a timeout. `aoa_split_auto` and
   `aoa_split_clarsimp` give the result as their only state, or no state, so a replay runs what the race ran (D41). No
   `Simp_Steps` counter is opened. Gain: up to 8 s per stage.
+  - Stands after section 8.6's cost probe, at about 3% on runs that end (the owner, 2026-12-30: 「好，赞同」).
 - E4. `COMPUTE` runs its simplification under `"skip"` (O2), put explicitly by agent.ML through one parameter, as
   `SIMPLIFY_GOAL_AND_PREMISES` takes `attempt`; the library gets no feature request; `simp_conv`'s handlers stay. It needs
   neither `catch_loop` nor `W`, so it may land as its own commit right after S1.
@@ -384,5 +385,11 @@ and step 7's whole-suite run is the run check)
     and `"error"`, interleaved and repeated, and 2-3 goals above `preprocess_size_threshold` through the split stages:
     identical results and step counts and no `LOOP` on a run that ends; the time ratio reported. Within the noise, E3
     stands; clearly larger, the numbers go to mksimps and the owner decides E3.
+    - Done on cslh19, on a tree whose simplifier sources are daily 4f13b78's (`aoa_simp_loop_review/probes/cost/`).
+      No corpus statement is above the threshold; the three split goals are conjunctions of the largest statements.
+    - Runs that end (250 of the corpus, 6 of the split stages): identical results and step counts, no `LOOP`.
+      `"error"` / `"none"`: corpus 1.03 (5.70 s / 5.52 s); split stages 1.00 and 1.01; noise between rounds 1.01-1.02.
+    - Runs that reach the 10 s timeout (7): `"error"` reaches 0-16% fewer steps, median 5%.
+    - E3 stands (the owner).
   - `COMPUTE`: a term under a theory-level `[simp]` cycle (the cut value with the rest simplified, well under 10 s) and a
     recurring term (the identity at once, then the value or "Computation failed").
