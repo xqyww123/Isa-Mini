@@ -183,8 +183,8 @@ val _ = List.app (fn clauses => (declared ctxt0 (hint "t" clauses); ()))
 (*a fixed variable passes*)
 val _ = (declared ctxt (hint "t" "whole_prop \<open>a dvd b\<close>"); ())
 
-(*12: the ML entry: the same hints as the attribute, one hint per call however
-  many patterns of either kind it carries, and the same checks*)
+(*12: the ML entry: the same hints as the attribute, one hint however many
+  patterns of either kind a call carries, and the same checks*)
 fun added ctxt hint = Context.the_proof (Agent_Hint.add_goal_hint hint (Context.Proof ctxt))
 val ml_both =
   added ctxt {text = dvd_text, whole_prop = ["_ dvd _"], subterm = []}
@@ -219,12 +219,17 @@ val t_u_t =
                    hint "t" "subterm \<open>gcd _ _\<close>"]
 val _ = expect "a text at its first declaration" t_u_t "gcd a b dvd a \<and> 0 < a" ["t", "u"]
 val _ = expect "a text at the first of its elements that matched" t_u_t "gcd a b = 1 \<and> 0 < a" ["u", "t"]
-(*the merge, of two extensions of one theory that each declared it*)
+(*the merge, of two extensions of one theory that each declared t, the first
+  of them later: one element per (pattern, text), the first parent's*)
 val thy = Proof_Context.theory_of ctxt0
-fun declares thy = Context.theory_map (Agent_Hint.add_goal_hint ml_dvd) thy
-val _ = expect "two parents that each declared it"
-          (Proof_Context.init_global (Context.join_thys [declares thy, declares thy]))
-          "(a::nat) dvd b" [dvd_text]
+fun declares r = Context.theory_map (Agent_Hint.add_goal_hint r)
+val t_rec = {text = "t", whole_prop = ["_ dvd _"], subterm = []}
+val u_rec = {text = "u", whole_prop = ["0 < _"], subterm = []}
+val early = declares t_rec thy
+val late = thy |> declares u_rec |> declares t_rec
+val _ = expect "a merge keeps one element per (pattern, text), the first parent's"
+          (Proof_Context.init_global (Context.join_thys [late, early]))
+          "(a::nat) dvd b \<and> 0 < a" ["u", "t"]
 
 end
 \<close>

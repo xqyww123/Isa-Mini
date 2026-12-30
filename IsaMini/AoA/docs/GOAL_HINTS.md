@@ -378,7 +378,9 @@ application (each theorem of a fact, each interpretation, each inclusion of
 a bundle), so a serial drawn there would make each application a hint of its
 own, shown again where two of them meet; the identity is the content, as
 for Isabelle's own declaration data and for the declared experiences
-(`DECLARED_EXPERIENCE_PLAN.md` §3.3). An application files the pairs
+(`content_digest` and `join_entries` in Isabelle_RPC's `Tools/experience.ML`;
+design: Semantic_Embedding's `ai-artifacts/DECLARED_EXPERIENCE_PLAN.md`
+§3.3). An application files the pairs
 (pattern, text) that are not there yet, under a serial of its own
 (`serial ()`); the serial only orders the hints of a goal, a text standing
 at the smallest serial among its elements that matched, and after a merge an
@@ -609,8 +611,9 @@ entry called twice, yield the text once; a text declared with
 `whole_prop "_ dvd _"`, another with `whole_prop "0 < _"`, then the first
 again with `subterm "gcd _ _"` yield both on `gcd a b dvd a ∧ 0 < a` in
 that order, and the other order on `gcd a b = 1 ∧ 0 < a`; two extensions of
-one theory that each declared the text, joined (`Context.join_thys`, the
-merge of an import of two theories), yield it once. Case 14 declares hints
+one theory that each declared a text, the first of them later than the
+second, joined (`Context.join_thys`, the merge of an import of two
+theories), yield it once, at the place it has in the first. Case 14 declares hints
 in two locales and interprets them at theory level, so the hints are in the
 theory context after it: an instance whose head becomes a connective, or
 whose parameter becomes a variable not fixed in the theory, is stored, not
