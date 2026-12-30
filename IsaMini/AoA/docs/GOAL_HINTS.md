@@ -6,7 +6,8 @@ on 2026-10-10; implemented 2026-10-10 in the order of section 9; revised
 mandatory, §1; a fully applied connective of the table is not a position,
 §2.2 and §2.3); revised 2026-10-17 with `docs/AUTO_INTRO_DECISION.md` (the
 automatic Intro decision, §2.1; the registry as an application of the
-functor `Goal_Patterns`, §3).
+functor `Goal_Patterns`, §3); revised 2026-12-30: a hint is identified by
+its text (§1, §3; a Fable agent's decision, which the owner approved).
 
 > References use stable symbol names, never line numbers — line numbers drift.
 > Grep for the symbol.
@@ -59,6 +60,8 @@ either kind may be repeated and mixed. The keyword is never left out
 (decided 2026-10-12): a pattern without a keyword, and a second pattern
 without `and`, are parse errors rather than silent whole_prop clauses. The
 hint fires when any of its patterns matches in its clause's scope (§2).
+A hint is its text: declaring a text again, with the same patterns or
+others, adds its patterns to the same hint.
 
 **`whole_prop` versus `subterm`.** A whole_prop pattern is tried at the
 proposition positions (§2.2) — the leaves of the goal's propositional
@@ -76,9 +79,10 @@ with `Keyword.is_command (Thy_Header.get_keywords' ctxt)` in a HOL theory):
 Isabelle cuts a theory into command spans at every command word before any
 attribute reads its arguments, `[[ ]]` notwithstanding. Once a keyword has
 been read the parser is committed to that clause (a cut, `Parse.!!!!`), so
-a malformed clause reports a parse error. The hint's serial is allocated
-when the arguments are parsed, so one application of the attribute is one
-hint however many patterns it carries.
+a malformed clause reports a parse error. Isabelle parses the arguments
+again at every application (each theorem of a fact, each interpretation,
+each inclusion of a bundle), so nothing drawn while parsing identifies a
+hint; its text does (§3).
 Each pattern is read as `Scan.lift (Scan.ahead Parse.embedded) :|-- …
 Args.named_term (read_pattern …)`, the idiom of Isabelle_RPC's
 `Experience.pattern` (after Attrib's `Scan.ahead Args.alt_name --
@@ -167,7 +171,8 @@ first such variable. The attribute's description for `print_attributes`:
 **Scope.** The registry is `Generic_Data`, so a hint declared at theory level
 is visible in every theory importing it, and a hint declared inside a locale
 or a proof context (`note [[aoa_notice_goal ...]]`) is visible there. Theory
-merge takes the union.
+merge takes the union of the (pattern, text) pairs, so a hint that two
+imports each bring, declared once or applied in each, is there once.
 
 **The ML entry** (2026-10-14). `Agent_Hint.add_goal_hint {text, whole_prop,
 subterm} : Context.generic -> Context.generic` declares one hint from ML,
@@ -177,9 +182,9 @@ the goal's proof context, its text carrying the function's equations. The
 two lists hold the patterns of the two clauses as text; each is read in
 pattern mode in the context, beta-eta contracted and checked exactly as
 the attribute reads and checks it (`read_pattern`, shared by both), the
-check messages quoting the text given; the serial is allocated at the
-call, so one call is one hint (`goal_hint_declaration`, the one body of
-both).
+check messages quoting the text given; a call whose text the context
+already has adds its patterns to that hint (`goal_hint_declaration`, the
+one body of both).
 
 **Renamed attributes.** The four existing attributes take the same prefix:
 `agent_notice_constant` → `aoa_notice_constant`,
@@ -327,8 +332,9 @@ The walk is pruned by what is registered:
 | empty | non-empty | every term position, the whole_prop net never queried |
 | non-empty | non-empty | every term position |
 
-The result for one goal is the list of hints matched at any position by any
-of their clauses, each hint once, in declaration order (by serial). All
+The result for one goal is the texts of the hints matched at any position by
+any of their clauses, each once, in declaration order: a text stands at the
+first of its declarations or applications whose pattern matched. All
 hits are reported: hints are independent pieces of an author's knowledge,
 and nothing in the system can rank them; the author controls how specific
 each pattern is, and the once-per-session rule (§5) bounds the total.
@@ -344,14 +350,15 @@ at the top of `agent_hint.ML`, which the auto-Intro exemptions apply too):
 ```sml
 type goal_hint = {serial : serial, text : string}
 
-(* one element per (pattern, hint); a hint with n patterns is n elements *)
+(* one element per (pattern, text); the elements of one text are one hint *)
 structure Goal_Hint_Patterns = Goal_Patterns(
   type T = term * goal_hint
-  fun eq ((p1, h1), (p2, h2)) = #serial h1 = #serial h2 andalso p1 aconv p2
+  fun eq (x as (p1, h1), y as (p2, h2)) =
+    pointer_eq (x, y) orelse (#text h1 = #text h2 andalso p1 aconv p2)
   val key_of = fst)
 
-val goal_hints : Proof.context -> term -> goal_hint list
-  (* the hints of a leading goal, in declaration order; [] when nothing is registered *)
+val goal_hints : Proof.context -> term -> string list
+  (* the texts of the hints of a leading goal, in declaration order; [] when nothing is registered *)
 ```
 
 `Goal_Patterns` builds the whole_prop net and the subterm net as two
@@ -364,11 +371,22 @@ which `goal_hints` folds into an `Inttab` by serial. `fold_matches` runs
 §2.3; `Goal_Positions`, beside the functor at the top of `agent_hint.ML`,
 holds the connective table of §2.2 and the binder rule of §2.1. The key is the pattern, the
 element carries the hint, so `iNet.match_term` on a subterm returns the
-candidate `(pattern, hint)` pairs directly. The serial is allocated by
-`serial ()` at declaration; it orders
-the output and is the identity the Python side deduplicates on, as the
-string `"goal:<serial>"`, in the same `shown_hints` set as the constant
-names and `unfold:conditional-definition`.
+candidate `(pattern, hint)` pairs directly.
+
+A hint is its text. Isabelle parses an attribute's arguments again at every
+application (each theorem of a fact, each interpretation, each inclusion of
+a bundle), so a serial drawn there would make each application a hint of its
+own, shown again where two of them meet; the identity is the content, as
+for Isabelle's own declaration data and for the declared experiences
+(`DECLARED_EXPERIENCE_PLAN.md` §3.3). An application files the pairs
+(pattern, text) that are not there yet, under a serial of its own
+(`serial ()`); the serial only orders the hints of a goal, a text standing
+at the smallest serial among its elements that matched, and after a merge an
+element keeps the serial of the parent first in `imports`. `pointer_eq`
+first in `eq` tells the elements two parents share without comparing their
+texts byte by byte. The Python side deduplicates on the string
+`"goal:" ^ text`, in the same `shown_hints` set as the constant names and
+`unfold:conditional-definition`.
 
 ---
 
@@ -383,20 +401,20 @@ the reply of every `IsaMini.proof_opr` and the initial argument of
 
 ML: one function `flat_goal_of : Minilang.state -> flat_goal` in
 `agent_server.ML`, with `type flat_goal = (Minilang.items * term *
-Agent_Hint.goal_hint list) option * int`, computes, for a state `s`,
+string list) option * int`, computes, for a state `s`,
 `Minilang.leading_goal_data s` and, when there is a leading goal,
 `Agent_Hint.goal_hints (Minilang.context_of s) goal` on it (`[]` when there
 is none). The `IsaMini.proof_opr` callback calls
 it on the new state `s1` inside its `Exn.capture`, and `raw_AoA` calls it
 on `s0` for the `IsaMini.AoA` argument; `minilang_flat_goal_packer` only
 packs the result. The wire becomes `(1, (items, goal_text, hints), count)`
-with `hints` a `(serial, text)` list; the solved form `0` is unchanged.
+with `hints` the list of their texts; the solved form `0` is unchanged.
 Nothing touches `minilang_message_packer`, no message kind or tag is added,
 and the `IsaMini.AoA` argument keeps its `packTuple12` shape: the hints sit
 inside slot 2.
 
 Python: `Minilang_State._unpack_flat_goal` returns `(goal, count, hints)`,
-the hints as `Goal_Hint(name = "goal:<serial>", text)` records (a
+the hints as `Goal_Hint(name = "goal:" + text, text)` records (a
 `NamedTuple`, not a `Message`). `Minilang_State.goal_hints :
 list[Goal_Hint]` is assigned in the same statement as `leading_goal`, in
 `Minilang_State.execute` and in `Root.__init__`; `reset` clears it with the
@@ -579,17 +597,25 @@ Documentation
 
 **Matching, in ML**: `theory_test("GoalHints_Minilang",
 "Goal_Hints_Test.thy")`, importing `User_Operation_Test_Base` for `assert`
-and `fails_with`. Cases 1 to 12 declare no goal hint at top level: each
+and `fails_with`. Cases 1 to 13 declare no goal hint at top level: each
 builds exactly the context it names by applying the attribute from source
 text with `declared`, and calls `goal_hints` on a term read in that context.
 Case 12 (2026-10-14) builds the contexts through the ML entry
 `add_goal_hint` instead: the running example and the one-hint cases give
 the same texts, an abbreviation is expanded as the pattern is read, and
 three of the refusals above come back with the same messages. Case 13
-declares hints in two locales and interprets them at theory level, so the
-hints are in the theory context after it: an instance whose head becomes a
-connective, or whose parameter becomes a variable not fixed in the theory,
-is stored, not refused.
+(2026-12-30): a hint is its text. The attribute applied twice, and the ML
+entry called twice, yield the text once; a text declared with
+`whole_prop "_ dvd _"`, another with `whole_prop "0 < _"`, then the first
+again with `subterm "gcd _ _"` yield both on `gcd a b dvd a ∧ 0 < a` in
+that order, and the other order on `gcd a b = 1 ∧ 0 < a`; two extensions of
+one theory that each declared the text, joined (`Context.join_thys`, the
+merge of an import of two theories), yield it once. Case 14 declares hints
+in two locales and interprets them at theory level, so the hints are in the
+theory context after it: an instance whose head becomes a connective, or
+whose parameter becomes a variable not fixed in the theory, is stored, not
+refused; two instances of one declaration that both match a goal yield its
+text once, and so does a declaration on a fact of three theorems.
 With the running example's two hints:
 - `gcd a b dvd a ∧ 0 < a` yields both, in declaration order; `gcd a b ≡
   1`, a conclusion that is not a `Trueprop`, yields the subterm hint;

@@ -4,10 +4,10 @@ begin
 
 text \<open>
   Goal hints (docs/GOAL_HINTS.md, section 7): the matching walk and the
-  declaration checks. Cases 1 to 12 declare no goal hint at top level: each
+  declaration checks. Cases 1 to 13 declare no goal hint at top level: each
   builds exactly the context it names by applying the attribute from source text
   with \<open>declared\<close>, and calls \<open>Agent_Hint.goal_hints\<close> on a term read in that
-  context. Case 13 declares in locales and interprets them, after them.
+  context. Case 14 declares in locales and on a fact, after them.
 \<close>
 
 ML \<open>
@@ -40,7 +40,7 @@ val le0 = hint "le0" "whole_prop \<open>0 \<le> _\<close>"
 val sub_le = hint "sub le" "subterm \<open>_ \<le> _\<close>"
 val finite_hint = hint "finite" "subterm \<open>finite _\<close>"
 
-fun texts_of ctxt t = map #text (Agent_Hint.goal_hints ctxt t)
+val texts_of = Agent_Hint.goal_hints
 fun expect what ctxt s texts =
   let val actual = texts_of ctxt (Syntax.read_prop ctxt s)
    in assert (what ^ ": " ^ s ^ " gave " ^ commas_quote actual) (actual = texts) end
@@ -209,15 +209,34 @@ val _ = fails_with ("Goal hint whole_prop \"a dvd b\": a is neither a constant n
           (fn () => added ctxt0 {text = "t", whole_prop = ["a dvd b"], subterm = []})
 val _ = (added ctxt {text = "t", whole_prop = ["a dvd b"], subterm = []}; ())
 
+(*13: a hint is its text: a text declared or applied again is one hint, at the
+  smallest serial among its elements that matched*)
+val _ = expect "the attribute applied twice" (with_hints ctxt [dvd_hint, dvd_hint]) "a dvd b" [dvd_text]
+val ml_dvd = {text = dvd_text, whole_prop = ["_ dvd _"], subterm = []}
+val _ = expect "the ML entry called twice" (added (added ctxt ml_dvd) ml_dvd) "a dvd b" [dvd_text]
+val t_u_t =
+  with_hints ctxt [hint "t" "whole_prop \<open>_ dvd _\<close>", hint "u" "whole_prop \<open>0 < _\<close>",
+                   hint "t" "subterm \<open>gcd _ _\<close>"]
+val _ = expect "a text at its first declaration" t_u_t "gcd a b dvd a \<and> 0 < a" ["t", "u"]
+val _ = expect "a text at the first of its elements that matched" t_u_t "gcd a b = 1 \<and> 0 < a" ["u", "t"]
+(*the merge, of two extensions of one theory that each declared it*)
+val thy = Proof_Context.theory_of ctxt0
+fun declares thy = Context.theory_map (Agent_Hint.add_goal_hint ml_dvd) thy
+val _ = expect "two parents that each declared it"
+          (Proof_Context.init_global (Context.join_thys [declares thy, declares thy]))
+          "(a::nat) dvd b" [dvd_text]
+
 end
 \<close>
 
 text \<open>
-  13: a declaration in a locale is checked where its pattern is read, in the
+  14: a declaration in a locale is checked where its pattern is read, in the
   locale; an interpretation takes the term as the morphism left it, unchecked,
   and its target matches it. The checks would refuse each instance below: its
   head becomes a connective (\<open>(\<and>)\<close>; \<open>=\<close> at \<open>bool\<close>, which is \<open>\<longleftrightarrow>\<close>), or the
-  parameter a variable not fixed here (\<open>h\<close>).
+  parameter a variable not fixed here (\<open>h\<close>). Two instances of one
+  declaration that both match are one hint, and so are the applications of a
+  declaration on a fact, one per theorem.
 \<close>
 
 locale goal_hint_bin = fixes bin :: "'a \<Rightarrow> 'a \<Rightarrow> 'a"
@@ -234,15 +253,21 @@ interpretation goal_hint_plus: goal_hint_bin "(+) :: nat \<Rightarrow> nat \<Rig
 interpretation goal_hint_conj: goal_hint_bin "(\<and>)" .
 interpretation goal_hint_not: goal_hint_fun Not .
 interpretation goal_hint_free: goal_hint_bin h .
+interpretation goal_hint_times: goal_hint_bin "(*) :: nat \<Rightarrow> nat \<Rightarrow> nat" .
+
+lemmas goal_hint_three = conjI disjI1 disjI2
+declare goal_hint_three [aoa_notice_goal \<open>three\<close> whole_prop \<open>_ dvd _\<close>]
 
 ML \<open>
 local
 open User_Operation_Test
 fun expect what s texts =
-  let val actual = map #text (Agent_Hint.goal_hints \<^context> (Syntax.read_prop \<^context> s))
+  let val actual = Agent_Hint.goal_hints \<^context> (Syntax.read_prop \<^context> s)
    in assert (what ^ ": " ^ s ^ " gave " ^ commas_quote actual) (actual = texts) end
 in
 val _ = expect "the instance at (+)" "gcd (a + b) c = (1::nat)" ["bin"]
+val _ = expect "two instances that both match" "gcd (a + b) (c * d) = (1::nat)" ["bin"]
+val _ = expect "a declaration on a fact of three theorems" "(a::nat) dvd b" ["three"]
 val _ = expect "an instance headed by a connective fires nowhere" "c \<and> d" []
 val _ = expect "an equation at bool is a bi-implication" "(\<not> c) = d" []
 

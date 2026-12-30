@@ -368,10 +368,10 @@ net's at every position, the whole_prop net's at the proposition positions,
 `Pattern.matches` deciding — and walking nothing when both nets are empty.
 The nets stay inside the functor, so a goal is only ever matched with the
 key its elements were filed under. `Agent_Hint` applies it twice:
-`Goal_Hint_Patterns` (`term * goal_hint`, equal when serial and pattern
-agree, keyed by the pattern) and `Exemption_Patterns` (`term`, `aconv`, the
-identity: an exemption is its pattern). `goal_hints` folds the hints into an
-`Inttab` by serial; `exempt_from_auto_intro : Proof.context -> term -> bool`
+`Goal_Hint_Patterns` (`term * goal_hint`, equal when text and pattern
+agree, keyed by the pattern: a hint is its text) and `Exemption_Patterns`
+(`term`, `aconv`, the identity: an exemption is its pattern). `goal_hints`
+returns the texts matched, ordered by serial; `exempt_from_auto_intro : Proof.context -> term -> bool`
 folds `K (K true)` into `false`. `check_pattern` takes the
 declaration's name for its message; `add_exemption`,
 `auto_intro_exemption_declaration`, `read_patterns`,

@@ -443,7 +443,8 @@ class Context(NamedTuple):
 
 class Goal_Hint(NamedTuple):
     """A goal hint (docs/GOAL_HINTS.md) of a state's leading goal: `name` is the
-    session-wide dedup key `goal:<serial>`, `text` the authored notice."""
+    session-wide dedup key, `goal:` followed by the text, `text` the authored
+    notice. A hint is its text."""
     name: str
     text: str
 
@@ -2083,14 +2084,14 @@ class Minilang_State:
     def _unpack_flat_goal(data) -> Flat_Goal:
         """Unpack the flat goal representation from the ML RPC.
         Wire format: 0 = solved (no goal); else (1, (items, term, hints), count),
-        the hints as (serial, text) pairs (docs/GOAL_HINTS.md, section 4)."""
+        the hints as their texts (docs/GOAL_HINTS.md, section 4)."""
         match data:
             case 0:
                 return (None, 0, [])
             case (1, (items_data, conclusion_str, hints), count):
                 context = Context.unpack(items_data)
                 return (Goal(context, IsaTerm.from_isabelle(conclusion_str)), count,
-                        [Goal_Hint(f"goal:{serial}", text) for (serial, text) in hints])
+                        [Goal_Hint(f"goal:{text}", text) for text in hints])
             case _:
                 raise InternalError(f"Bad flat goal data: {data!r}")
 

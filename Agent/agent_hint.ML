@@ -206,16 +206,15 @@ signature AGENT_HINT = sig
   (* Like check_fact_refs but for already-resolved thms (e.g. a CaseSplit /
      Induction `rule`). *)
   val check_thms : Proof.context -> thm list -> unit
-  (* A goal hint (docs/GOAL_HINTS.md). The serial orders the hints and is the
-     Python side's dedup key, "goal:<serial>". *)
-  type goal_hint = {serial : serial, text : string}
-  (* The hints of a leading goal (as `Minilang.leading_goal_data` gives it), in
-     declaration order; [] when nothing is registered. Never raises. *)
-  val goal_hints : Proof.context -> term -> goal_hint list
+  (* The goal hints (docs/GOAL_HINTS.md) of a leading goal (as
+     `Minilang.leading_goal_data` gives it): their texts, each once, in
+     declaration order; [] when nothing is registered. Never raises. A hint is
+     its text: a text declared or applied again is the same hint. *)
+  val goal_hints : Proof.context -> term -> string list
   (* The ML entry of `aoa_notice_goal` (docs/GOAL_HINTS.md, section 1): one
      hint over patterns given as text, each read in pattern mode in the
-     context and checked as the attribute checks it; the serial is allocated
-     at this call, so one call is one hint. *)
+     context and checked as the attribute checks it; a call whose text the
+     context already has adds its patterns to that hint. *)
   val add_goal_hint : {text : string, whole_prop : string list, subterm : string list} ->
     Context.generic -> Context.generic
   (* The auto-Intro exemptions (docs/AUTO_INTRO_DECISION.md): true when a
@@ -340,12 +339,17 @@ val _ =
 (*** Goal hints (docs/GOAL_HINTS.md) and auto-Intro exemptions
      (docs/AUTO_INTRO_DECISION.md): patterns over the same positions ***)
 
+(* One element per (pattern, text), keyed by the pattern, so a match returns
+   the pairs directly. A hint is its text: the elements of one text are one
+   hint, whichever declarations and applications filed them. The serial is that
+   of the application that filed the element, and only orders the hints of a
+   goal. *)
 type goal_hint = {serial : serial, text : string}
 
-(* One element per (pattern, hint): a hint with n patterns is n elements. The
-   key is the pattern, so a match returns the (pattern, hint) pairs directly. *)
-fun eq_pattern ((p1, h1 : goal_hint), (p2, h2 : goal_hint)) =
-  #serial h1 = #serial h2 andalso p1 aconv p2
+(*pointer_eq tells the elements two parents share: Poly/ML compares a string
+  with itself byte by byte*)
+fun eq_pattern (x as (p1, h1 : goal_hint), y as (p2, h2 : goal_hint)) =
+  pointer_eq (x, y) orelse (#text h1 = #text h2 andalso p1 aconv p2)
 
 structure Goal_Hint_Patterns = Goal_Patterns(
   type T = term * goal_hint
@@ -359,11 +363,12 @@ structure Exemption_Patterns = Goal_Patterns(
   val eq = op aconv
   val key_of = I)
 
-(*the hints matched, each once, in declaration order*)
+(*the texts of the hints matched, each once, in declaration order: a text
+  stands at the smallest serial among its elements that matched*)
 fun goal_hints ctxt goal =
   Goal_Hint_Patterns.fold_matches ctxt
-    (fn (_, hint : goal_hint) => Inttab.update (#serial hint, hint)) goal Inttab.empty
-  |> Inttab.dest |> map #2
+    (fn (_, {serial, text} : goal_hint) => Inttab.update (serial, text)) goal Inttab.empty
+  |> Inttab.dest |> map #2 |> distinct (op =)
 
 (*a match is the verdict No_Intro in the exemptions' layer of Auto_Intro.verdict_of*)
 fun exempt_from_auto_intro ctxt goal =
@@ -423,10 +428,10 @@ fun clauses declaration =
   Scan.repeat1 (clause declaration Goal_Positions.Whole_Prop ||
                 clause declaration Goal_Positions.Subterm)
 
-(* The one hint over its patterns as a declaration. The serial is allocated
-   here: one application of the attribute is one hint however many patterns it
-   carries. Isabelle runs the parser at every application (each theorem of a
-   fact, each interpretation, each included bundle), and each run is a new hint. *)
+(* The hint over its patterns as a declaration. Isabelle runs the parser at
+   every application (each theorem of a fact, each interpretation, each included
+   bundle); each application files, under a serial of its own, the pairs
+   (pattern, text) that are not there yet. *)
 fun goal_hint_declaration text patterns =
   let val hint = {serial = serial (), text = text}
   in fold (add_pattern hint) patterns end

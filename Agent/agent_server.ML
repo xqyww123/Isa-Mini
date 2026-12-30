@@ -415,7 +415,7 @@ fun minilang_items_packer ctxt =
    hints (docs/GOAL_HINTS.md, section 4), and the goals count. The hints are
    computed here, with the state's own context, so every state Python holds
    carries the hints of its own leading goal. *)
-type flat_goal = (Minilang.items * term * Agent_Hint.goal_hint list) option * int
+type flat_goal = (Minilang.items * term * string list) option * int
 
 fun flat_goal_of s : flat_goal =
   (case Minilang.leading_goal_data s of
@@ -423,12 +423,11 @@ fun flat_goal_of s : flat_goal =
        (SOME (items, goal, Agent_Hint.goal_hints (Minilang.context_of s) goal), count)
    | (NONE, count) => (NONE, count))
 
-(* The wire: 0 when solved, else (1, (items, goal_text, [(serial, text)]), count). *)
+(* The wire: 0 when solved, else (1, (items, goal_text, [text]), count). *)
 fun minilang_flat_goal_packer ctxt =
   let val item_packer = minilang_items_packer ctxt
       val term_packer = packString o MiniLang_Agent.string_of_term ctxt
-      val hint_packer =
-        packList (packPair (packInt, packString)) o map (fn {serial, text} => (serial, text))
+      val hint_packer = packList packString
    in fn (SOME (items, leading_goal, hints), count) =>
         packTuple3 (packInt, packTuple3 (item_packer, term_packer, hint_packer), packInt)
                     (1, (items, leading_goal, hints), count)
