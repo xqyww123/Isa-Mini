@@ -1,5 +1,7 @@
-schematic refl  '(?x::nat) = ?x': result=None expect=None -> OK
-schematic comm  '?x + ?y = ?y + (?x::nat)': result=None expect=None -> OK
-undeclared free '?a = (a::nat)': result='This Prove-in-time mentions the free variable "a", which is not declared in scope. This indicates a bug in your fact statement: check whether you mistyped the name.' expect=reject -> OK
-no annotation   '?x + ?y = ?y + ?x': result='Proof failed' expect=error -> OK
+schematic term  '(?x::nat) = ?x': result='The term must not contain the schematic variable ?x.' expect=must not contain the schematic variable -> OK
+schematic type  "(x::?'a) = x": result=None expect=None -> OK
+same on binder  "⋀y::?'a. y = y": result=None expect=None -> OK
+meta-all        '⋀n::nat. n + 0 = n': result=None expect=None -> OK
+term binding    '?lhs = x * x': result=None expect=None -> OK
+undeclared free '(a::nat) = a': result='This Prove-in-time mentions the free variable "a", which is not declared in scope. This indicates a bug in your fact statement: check whether you mistyped the name.' expect=not declared in scope -> OK
 ground          '(8::nat) = 2 ^ 3': result=None expect=None -> OK

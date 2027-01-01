@@ -193,7 +193,6 @@ val read_term_abbrev : Proof.context -> string -> term
 val read_terms : Proof.context -> string list -> term list
 val read_terms_with_type : Proof.context -> (typ * string) list -> term list
 val read_prop : Proof.context -> string -> term
-val read_prop_schematic : Proof.context -> string -> term
 val read_props : Proof.context -> string list -> term list
 val read_thms : Proof.context -> string -> thm list
 val read_single_rule : Proof.context -> string -> thm
@@ -452,26 +451,6 @@ fun read_prop ctxt s =
   \<^try>\<open>Inner_Syntax_Error.read_positioned Syntax.read_prop ctxt s
    catch exn => release_par_error exn\<close>
   |> Minilang.deconflict_bound_names
-
-(* Like read_prop, but ALLOWS schematic variables (?x), used only by the
-   Prove-In-Time fact path: the parsed Vars are later fixed/exported by
-   pre_resolve_fact so the statement is proven as a general lemma.
-   We must STRIP TERM BINDINGS before entering schematic mode: in mode_schematic
-   Syntax.read_prop still runs Variable.expand_binds (proof_context.ML:716-717),
-   which would SILENTLY substitute any ?name occurring in binds_of (e.g. ?thesis
-   / ?this from auto_bind, or a let-bound ?P) with its bound term instead of
-   keeping it as a generalizable schematic. Emptying the bind table guarantees
-   every ?name stays a real schematic to be generalized. *)
-fun read_prop_schematic ctxt s =
-  let
-    val ctxt_s = ctxt
-      |> fold Variable.unbind_term (Vartab.keys (Variable.binds_of ctxt))
-      |> Proof_Context.set_mode Proof_Context.mode_schematic
-  in
-    \<^try>\<open>Inner_Syntax_Error.read_positioned Syntax.read_prop ctxt_s s
-     catch exn => release_par_error exn\<close>
-    |> Minilang.deconflict_bound_names
-  end
 
 fun read_props ctxt ss =
   \<^try>\<open>Inner_Syntax_Error.read_positioned_list Syntax.read_props ctxt ss
@@ -1258,11 +1237,11 @@ exception TACTIC_TIMES of Phi_Proof_Store.times
    3 s of slack, kept apart from the store's 1 s by decision (2026-09-07). *)
 val embedded_replay_limits = Phi_Proof_Store.replay_limits_with (Time.fromSeconds 3)
 
+(*exporting the result to `ctxt` generalizes the type variables new in `prop`
+  (a fresh 'c): `ctxt` does not declare them, and no free of `prop` carries them*)
 fun prove_in_time_goal prop ctxt =
-  let
-    val (prop', inner) =
-      ctxt |> put_loop_detection "skip" |> yield_singleton (Variable.import_terms true) prop
-  in (Goal.init (Thm.cterm_of inner prop'), inner) end
+  let val inner = ctxt |> put_loop_detection "skip"
+  in (Goal.init (Thm.cterm_of inner prop), inner) end
 
 (* Resolve FactInTime: prove the statement, register in context, return FactByName.
    FactByName passes through unchanged. Threads updated context via fold.
@@ -1276,11 +1255,6 @@ fun prove_in_time_goal prop ctxt =
 fun pre_resolve_fact _ (FactByName fref) ctxt = (fref, ctxt)
   | pre_resolve_fact exec_mode (FactInTime (assigned_name, prop, recorded)) ctxt =
       let
-          (* `prop` may contain schematic vars (parsed via read_prop_schematic).
-             prove_in_time_goal fixes them (term Vars -> Frees, type Vars -> TFrees)
-             into `inner`; `ctxt` (outer) is the pre-import context, so the later
-             export generalizes ONLY these freshly-fixed vars, never the prop's
-             pre-existing locals. With no schematic, import/export are no-ops. *)
           val (goal, inner) = prove_in_time_goal prop ctxt
           (* The search half of fast_mepo_tac (same pool, same max_facts
              config), but keeping the rendered proof text fast_mepo_tac keeps
@@ -2313,13 +2287,10 @@ fun check_extended_fact _ ctxt (FactByName name) =
           val _ = Agent_Hint.check_fact_refs ctxt [fact]
       in FactByName fact end
   | check_extended_fact s ctxt (FactInTime (assigned_name, stmt, recorded)) =
-      let val t = read_prop_schematic ctxt stmt
+      let (*read as a Have statement: term bindings expand, a ?x is refused*)
+          val t = read_prop ctxt stmt
           val _ = Agent_Hint.check_term ctxt t
-          (* Guard (as Witness/Induction/Instantiation do): reject undeclared
-             frees in a PIT statement. Essential now that read_prop_schematic
-             allows ?x: otherwise import_terms (pre_resolve_fact) would fix a
-             schematic ?a onto a same-named undeclared free, silently registering
-             a different (often vacuous) lemma than the agent authored. *)
+          (*typo guard, as for Witness, Induction and instantiations*)
           val _ = reject_undeclared_frees "Prove-in-time" "fact statement" s [t]
       in FactInTime (assigned_name, t, recorded) end
 

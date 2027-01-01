@@ -1861,9 +1861,9 @@ fun raw_AoA {driver, minilang_cfg, budget, invocation_id, task, user_operations}
               val ctxt = Minilang.context_of s0
           in map (fn stmt =>
                breakdown_as_error \<^unchecked_name>\<open>IsaMini.validate_prove_in_time\<close> (fn () => \<^try>\<open>
-               (* Mirror pre_resolve_fact: allow schematic vars and fix them
-                  before probing, so edit-time validation matches execution. *)
-               let val prop = MiniLang_Agent.read_prop_schematic ctxt stmt
+               (* read and set up as check_extended_fact and pre_resolve_fact do,
+                  so edit-time validation matches execution *)
+               let val prop = MiniLang_Agent.read_prop ctxt stmt
                    (* Same undeclared-free guard as check_extended_fact, so the
                       edit-time prefilter rejects what execution would reject. *)
                    val _ = MiniLang_Agent.reject_undeclared_frees

@@ -6228,32 +6228,55 @@ async def _test_prove_in_time_parse_error(root: Root, file: MyIO):
 
 @model_test("ProveInTime_Schematic", "Test_ProveInTime_Schematic.thy", 8)
 async def _test_prove_in_time_schematic(root: Root, file: MyIO):
-    """Verify the schematic-variable Prove-In-Time feature at the validate layer
-    (reliable: no flaky downstream hammer goal):
-    - schematic vars (?x) are accepted and the statement proven as a general
-      lemma (provable -> None);
-    - an undeclared free in a PIT statement is rejected (reject_undeclared_frees);
-    - an unannotated `?x+?y=?y+?x` infers `'a::plus` and is NOT provable;
+    """A Prove-In-Time statement is read as a Have statement (owner,
+    2026-12-31), at the validate layer (reliable: no flaky downstream hammer
+    goal):
+    - a schematic ?x is refused, as by the other term readers; a ?'a is taken,
+      as Isabelle's reading takes it here (the backend is laxer than the texts);
+    - a general lemma is written with ⋀ (provable -> None);
+    - a term binding of the context expands (the fixture's `is` binds ?lhs);
+    - an undeclared free is rejected (reject_undeclared_frees);
     - ground statements are unaffected."""
     ml_state = root.global_env.ml_state
     cases = [
-        ("schematic refl ", "(?x::nat) = ?x",           "None"),
-        ("schematic comm ", "?x + ?y = ?y + (?x::nat)", "None"),
-        ("undeclared free", "?a = (a::nat)",            "reject"),
-        ("no annotation  ", "?x + ?y = ?y + ?x",        "error"),
-        ("ground         ", "(8::nat) = 2 ^ 3",         "None"),
+        ("schematic term ", "(?x::nat) = ?x",          "must not contain the schematic variable"),
+        ("schematic type ", "(x::?'a) = x",            "None"),
+        ("same on binder ", "⋀y::?'a. y = y",          "None"),
+        ("meta-all       ", "⋀n::nat. n + 0 = n",      "None"),
+        ("term binding   ", "?lhs = x * x",            "None"),
+        ("undeclared free", "(a::nat) = a",            "not declared in scope"),
+        ("ground         ", "(8::nat) = 2 ^ 3",        "None"),
     ]
     results = await ml_state.validate_prove_in_time(
         [ascii_of_unicode(stmt) for _, stmt, _ in cases])
     for (label, stmt, expect), r in zip(cases, results):
         if expect == "None":
             ok = r is None
-        elif expect == "reject":
-            ok = r is not None and "not declared in scope" in r
-        else:  # "error": unprovable / parse / sort -> any non-None
-            ok = r is not None
+        else:
+            ok = r is not None and expect in r
         file.write(f"{label} {stmt!r}: result={r!r} expect={expect} -> "
                    f"{'OK' if ok else 'WRONG'}\n")
+
+
+@model_test("ProveInTime_FreshTypeVar", "Test_ProveInTime_FreshTypeVar.thy", 8)
+async def _test_prove_in_time_fresh_type_var(root: Root, file: MyIO):
+    """A type variable new in a Prove-In-Time statement is generalized when
+    the fact is registered (owner, 2026-12-31: a fresh 'c, then
+    Variable.export), so the one fact rewrites at `nat list` and at
+    `bool list`. Kept fixed, 'c would match neither."""
+    print_header("Initial YAML", file)
+    root.print(0, file)
+    root.session.age += 1
+    outcome = await root.fill("1", [Rewrite.gen_single({
+        "thought": "rev (rev zs) = zs at both list types",
+        "using": [{"proposition": "⋀zs::'c list. rev (rev zs) = zs"}],
+        "use system simplifiers": False,
+        "rewrite goal": True,
+        "rewrite premises": []
+    })])
+    print_header("After Rewrite", file)
+    file.write(f"edit failure: {outcome.failure}\n")
+    root.print(0, file, show_warnings=True)
 
 
 @model_test("Obvious_ClassFactRSN", "Test_Obvious_ClassFactRSN.thy", 11)

@@ -1,0 +1,28 @@
+--------------------------------------------------
+Initial YAML
+--------------------------------------------------
+variables:
+  - ys: bool list
+  - xs: nat list
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: length (rev (rev xs)) + length (rev (rev ys)) = length xs + length ys
+proof: empty
+Unfinished Proof! Call command `edit` with action `fill` and target step `1` to provide the proof.
+--------------------------------------------------
+After Rewrite
+--------------------------------------------------
+edit failure: None
+variables:
+  - ys: bool list
+  - xs: nat list
+You can write global declarations by calling command `edit` with action `fill` and target step `global.1`. If you find the background theory is missing any lemmas you need, formalize and prove them here.
+goal: length (rev (rev xs)) + length (rev (rev ys)) = length xs + length ys
+proof:
+  - step id: 1
+    thought: rev (rev zs) = zs at both list types
+    operation: Rewrite
+    using:
+      - ⋀zs::'c list. rev (rev zs) = zs
+    targets:
+      - the goal
+    goal is solved.
