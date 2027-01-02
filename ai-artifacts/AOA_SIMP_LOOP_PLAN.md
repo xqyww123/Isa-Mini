@@ -15,7 +15,13 @@ section 7 step 7 checked: 413/418, the 5 failures those of the S1 baseline with 
 E8 (section 8.3) implemented and passed code review (`stage2_impl/review_e8_judge.md`, its nits applied, no re-review;
 no whole-suite rerun needed): the 24 prove-in-time tests pass; probe `stage2_impl/pit_probe/`; committed (e53b86f).
 All pushed. Section 8.6's cost probe done (2026-12-30, `aoa_simp_loop_review/probes/cost/SUMMARY.md`); E3 stands.
-Daily moved on to 4f13b78 afterwards; the suite has not been run there.
+Whole suite on daily 537cbca (2026-12-30, `aoa_simp_loop_review/daily_537cbca/full.txt`): 407/418; every test of
+this plan passes; the 5 failures of the S1 baseline, and 6 new ones outside this plan (query and search output:
+`Query_BundleBareName`, `Query_BundleTruncate`, `QueryScalarStringField`, `QuerySearchSummary`, `AbbrevQuery`; and
+`UnfoldSyntax`). Cause of `UnfoldSyntax`, shown by a probe (`aoa_simp_loop_review/unfold_syntax_investigation/`), very
+likely of the other five: daily 356d7b3 changed `HOL.thy`, so HOL's theory hash and the semantic DB's keys changed,
+and the user DB has no records under the new hash.
+E9 (simp_conditions_once) implemented, checked on cslh19 and by the Rewrite and Simplify tests, passed code review.
 Facts and the failing runs: `ai-artifacts/concept_minilang/failures_2026-12-27/simplify/REPORT.md`.
 Measurements: `ai-artifacts/aoa_simp_loop_review/probes/steps/SUMMARY.md`.
 
@@ -333,6 +339,13 @@ Reviewed in `aoa_simp_loop_review/stage2/` (`STAGE2_DRAFT.md`, `review_stage2_ju
   - The validator mirrors execution, so the two change in one commit.
   - The value goes on the context the proof runs on; only the proved theorem leaves it, so nothing is restored.
   - It needs only `put_loop_detection` (E4), not `catch_loop` or concept's version. Records need no migration.
+- E9. generic_mksimps' option `simp_conditions_once` (on by default) keeps a condition's theorem or failure for the rest
+  of a simplifier call; a simproc with a state must turn it off where it is added (its README, "What can change").
+  AUTO_SIMPLIFY's extra simprocs have one (once-firing; targeted, each target used once).
+  - `SIMPLIFY_GOAL_AND_PREMISES'` turns it off, with `Looping_Simp.without_conditions_once` (auto_sledgehammer
+    af18eba), where it adds the extra simprocs, when there are any (the owner, 2027-01-02, in simp rec guard's session:
+    「让 AoA Simplify 改在 proof.ML 那一行」).
+  - The context with the option off is only the simplifier's; the state keeps the context's own setting.
 - Cost: with the detection on, each rewrite step walks and hashes its redex once more and updates a table, the order of
   the eta conversion stock does at each term. Measured (checked): 170252d's code review (`loop_misfire/code_review/
   builds.txt`): 1,023-node traversal under Main's simpset, `"none"` 4.760 ms, `"error"` 4.788 ms, `"skip"` 4.775 ms; a

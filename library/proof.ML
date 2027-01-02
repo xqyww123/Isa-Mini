@@ -2465,6 +2465,8 @@ fun SIMPLIFY_GOAL_AND_PREMISES'
       then ctxt |> Simplifier.add_simps simp_facts
       else Simplifier.clear_simpset ctxt |> Simplifier.add_simps simp_facts
       ) |> fold Simplifier.add_proc extra_simprocs
+        (*the extra simprocs have a state (once-firing, targeted)*)
+        |> not (null extra_simprocs) ? Looping_Simp.without_conditions_once
         |> Simplifier.add_cong @{thm NO_SIMP_cong}
 
     (* 5. Apply simplification, on the context that `attempt` hands over (the caller's
